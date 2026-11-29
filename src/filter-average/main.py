@@ -48,15 +48,15 @@ class FilterAverage:
         self.baseline_eofs = EofCounter(
             f"{STORAGE_PATH}/filter_average_{ID}_baseline_eofs", FILTER_YEAR_AMOUNT
         )
-        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_average_{ID}.wal")
+        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_average_{ID}.wal", f"filter_average_{ID}")
         self.words_by_client = {}
         self.average_by_client = {}
         self.pending_messages_by_client = {}
 
-    def _process_eof(self, client_id, message_id, message_type, sender_id, source):
-        total = self.eofs.save(client_id, (message_id, sender_id))
+    def _process_eof(self, client_id, message_id, message_type, producer_id):
+        total = self.eofs.save(client_id, producer_id)
         if message_type == MsgType.BASELINE_END:
-            baseline = self.baseline_eofs.save(client_id, (message_id, sender_id))
+            baseline = self.baseline_eofs.save(client_id, producer_id)
 
         if message_type == MsgType.BASELINE_END and baseline == FILTER_YEAR_AMOUNT:
             words_by_url = self.words_by_client.get(client_id, {})
@@ -67,10 +67,10 @@ class FilterAverage:
             logging.info(f"Average for client {client_id} calculated: {self.average_by_client[client_id]}")
             logging.info(f"Processing pending messages for client {client_id}: length {len(self.pending_messages_by_client.get(client_id, []))}")
             for url, amount_words in self.pending_messages_by_client.get(client_id, []):
-                self._process_abstract(client_id, message_id, url, amount_words, source=source)
+                self._process_abstract(client_id, message_id, url, amount_words)
 
         if total == FILTER_YEAR_AMOUNT + AVERAGE_AMOUNT:
-            self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), source, QueryId.Q5)
+            self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q5)
             self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -81,19 +81,21 @@ class FilterAverage:
         self.pending_messages_by_client.pop(client_id, None)
         self.average_by_client.pop(client_id, None)
 
-    def _process_abstract(self, client_id, message_id, url, amount_words, source):
+    def _process_abstract(self, client_id, message_id, url, amount_words):
         if self.average_by_client.get(client_id) is None:
             self.pending_messages_by_client.setdefault(client_id, []).append((url, amount_words))
             return
         
         if amount_words > self.average_by_client[client_id]:
-            self.results.send(MsgType.RESULT, client_id, message_id, (url, MsgType.RESULT), source, QueryId.Q5, url, amount_words)
+            self.results.send(MsgType.RESULT, client_id, message_id, "url:" + url, QueryId.Q5, url, amount_words)
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
-        if self.last_received.get(producer) == key:
+        client_id, message_id, producer_id, *fields = fields
+        if (self.last_received.get(producer_id) == message_id
+                or (self.results.last is not None
+                    and self.results.last[0] == message_id
+                    and "end" in self.results.last[1])):
             ack()
             return
         if message_type == MsgType.WORD_YEAR_AMOUNT:
@@ -104,23 +106,23 @@ class FilterAverage:
                 words_by_url = self.words_by_client.setdefault(client_id, {})
                 words_by_url[url] = words_by_url.get(url, 0) + amount
             else:
-                self._process_abstract(client_id, message_id, url, amount, source=(producer_id, key))
+                self._process_abstract(client_id, message_id, url, amount)
 
         elif message_type in (MsgType.BASELINE_END, MsgType.END_OF_RECORDS):
-            self._process_eof(client_id, message_id, message_type, fields[0], source=(producer_id, key))
+            self._process_eof(client_id, message_id, message_type, producer_id)
 
         else:
             nack()
             return
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             self.state.mark_processed(client_id)
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
 
     def _recover_state(self, record):
         message, context = record
         _, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, url, date_modified, amount = fields
+        client_id, message_id, producer_id, url, date_modified, amount = fields
         # El primer dato posterior al promedio fija su valor en ese punto.
         if context and client_id not in self.average_by_client:
             words_by_url = self.words_by_client.get(client_id, {})
@@ -130,7 +132,7 @@ class FilterAverage:
             words_by_url[url] = words_by_url.get(url, 0) + amount
         elif not context:
             self.pending_messages_by_client.setdefault(client_id, []).append((url, amount))
-        self.last_received[(client_id, producer_id)] = key
+        self.last_received[producer_id] = message_id
 
     def close(self):
         self.heartbeat.stop()
@@ -144,13 +146,10 @@ class FilterAverage:
         try:
             self.eofs.recover()
             self.baseline_eofs.recover()
-            self.results.recover()
+            client_id = self.results.recover()
             self.state.recover(self._recover_state)
-            if self.results.last is not None:
-                (client_id, source), sent = self.results.last
-                if any(key[-1] == MsgType.QUERY_END for key in sent):
-                    self._release_client(client_id)
-                    self.last_received[(client_id, source[0])] = source[1]
+            if self.results.last is not None and "end" in self.results.last[1]:
+                self._release_client(client_id)
             for client_id, count in self.baseline_eofs.counts.items():
                 if count == FILTER_YEAR_AMOUNT and client_id not in self.average_by_client:
                     words_by_url = self.words_by_client.get(client_id, {})

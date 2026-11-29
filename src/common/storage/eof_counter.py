@@ -17,17 +17,17 @@ class EofCounter:
     def get(self, client_id):
         return self.counts.get(client_id, 0)
 
-    def save(self, client_id, key):
+    def save(self, client_id, producer_id):
         received = self.received.setdefault(client_id, set())
-        if key in received:
+        if producer_id in received:
             return self.get(client_id)
         count = self.get(client_id) + 1
         if client_id not in self.wals:
             path = os.path.join(self.directory, f"{client_id}.wal")
             self.wals[client_id] = WriteAheadLog(path)
-        self.wals[client_id].save(encode_fields(count, key))
+        self.wals[client_id].save(encode_fields(count, producer_id))
         self.counts[client_id] = count
-        received.add(key)
+        received.add(producer_id)
         return count
 
     def clear(self, client_id):
@@ -48,7 +48,7 @@ class EofCounter:
             while record is not None:
                 status, pending = record
                 try:
-                    count, key = decode_fields(pending)
+                    count, producer_id = decode_fields(pending)
                     valid = 0 < count <= self.expected
                 except (ValueError, TypeError):
                     valid = False
@@ -59,7 +59,7 @@ class EofCounter:
                     self.received.pop(client_id, None)
                     break
                 self.counts[client_id] = count
-                self.received.setdefault(client_id, set()).add(key)
+                self.received.setdefault(client_id, set()).add(producer_id)
                 record = wal.read()
 
     def close(self):

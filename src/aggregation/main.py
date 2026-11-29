@@ -41,22 +41,22 @@ class AggregationFilter:
         self.words_by_client = {}
         self.storage = storage.Storage(STORAGE_PATH)
         self.results = MessagePublisher(
-            self.output_queue, f"{STORAGE_PATH}/aggregation_{ID}.wal",
+            self.output_queue, f"{STORAGE_PATH}/aggregation_{ID}.wal", f"aggregation_{ID}",
             get_routing_key=lambda message_type, client_id, fields: None,
         )
 
-    def _process_eof(self, client_id, message_id, sender_id, source):
+    def _process_eof(self, client_id, message_id, producer_id):
         # for key in self.storage.load_key(client_id):
         #    top_words[key.key] = top_words.get(key.key, 0) + key.amount
 
-        count = self.eofs.save(client_id, (message_id, sender_id))
+        count = self.eofs.save(client_id, producer_id)
         if count == SPLITTER_AMOUNT:
             top_parcial = heapq.nlargest(
                 TOP_SIZE,
                 self.words_by_client.get(client_id, {}).items(),
                 key=lambda item: item[1],
             )
-            self.results.send(MsgType.PARTIAL_TOP, client_id, message_id, (message_id, MsgType.PARTIAL_TOP), source, top_parcial, f"aggregation_{ID}")
+            self.results.send(MsgType.PARTIAL_TOP, client_id, message_id, "end", top_parcial)
             self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -66,9 +66,11 @@ class AggregationFilter:
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
-        if self.last_received.get(producer) == key:
+        client_id, message_id, producer_id, *fields = fields
+        if (self.last_received.get(producer_id) == message_id
+                or (self.results.last is not None
+                    and self.results.last[0] == message_id
+                    and "end" in self.results.last[1])):
             ack()
             return
         if message_type == MsgType.WORD_BATCH:
@@ -80,23 +82,23 @@ class AggregationFilter:
                 counts[word] = counts.get(word, 0) + 1
             
         elif message_type == MsgType.END_OF_RECORDS:
-            self._process_eof(client_id, message_id, fields[0], source=(producer_id, key))
+            self._process_eof(client_id, message_id, producer_id)
         else:
             nack()
             return
         if message_type == MsgType.WORD_BATCH:
             self.state.mark_processed(client_id)
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
 
     def _recover_state(self, record):
         message, context = record
         _, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, language, words = fields
+        client_id, message_id, producer_id, language, words = fields
         counts = self.words_by_client.setdefault(client_id, {})
         for word in words:
             counts[word] = counts.get(word, 0) + 1
-        self.last_received[(client_id, producer_id)] = key
+        self.last_received[producer_id] = message_id
 
     def close(self):
         self.heartbeat.stop()
@@ -109,13 +111,10 @@ class AggregationFilter:
     def start(self):
         try:
             self.eofs.recover()
-            self.results.recover()
+            client_id = self.results.recover()
             self.state.recover(self._recover_state)
-            if self.results.last is not None:
-                (client_id, source), sent = self.results.last
-                if any(key[-1] == MsgType.PARTIAL_TOP for key in sent):
-                    self._release_client(client_id)
-                    self.last_received[(client_id, source[0])] = source[1]
+            if self.results.last is not None and "end" in self.results.last[1]:
+                self._release_client(client_id)
             self.heartbeat.start()
         except Exception:
             self.close()

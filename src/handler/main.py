@@ -62,9 +62,8 @@ class ClientHandler:
             message_type, fields = (
                 deserialize_msg(message)
             )
-            client_id, message_id, producer_id, key, *fields = fields
-            producer = (client_id, producer_id)
-            if self.last_received.get(producer) == key:
+            client_id, message_id, producer_id, *fields = fields
+            if self.last_received.get(producer_id) == message_id:
                 ack()
                 return
             if message_type == InternalMsgType.QUERY_END:
@@ -90,7 +89,7 @@ class ClientHandler:
         except Exception:
             nack()
             raise
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
         if self.finished:
             self.input_exchange.stop_consuming()

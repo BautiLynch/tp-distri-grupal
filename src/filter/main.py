@@ -45,9 +45,9 @@ class FilterYearPlus:
         )
 
         self.sections = {section.lower() for section in SECTIONS}
-        self.results = MessagePublisher(self.output_exchange, f"storage/filter_{ID}.wal")
+        self.results = MessagePublisher(self.output_exchange, f"storage/filter_{ID}.wal", f"filter_{ID}")
         self.images = MessagePublisher(
-            self.output_exchange_image, f"storage/filter_{ID}_images.wal",
+            self.output_exchange_image, f"storage/filter_{ID}_images.wal", f"filter_{ID}",
             get_routing_key=self._image_routing_key,
         )
 
@@ -60,9 +60,8 @@ class FilterYearPlus:
     def process_message(self, message, ack, nack):
         try:
             message_type, fields = deserialize_msg(message)
-            client_id, message_id, producer_id, key, *fields = fields
-            producer = (client_id, producer_id)
-            if self.last_received.get(producer) == key:
+            client_id, message_id, producer_id, *fields = fields
+            if self.last_received.get(producer_id) == message_id:
                 ack()
                 return
             if message_type == MsgType.FILTER_ARTICLE:
@@ -70,20 +69,20 @@ class FilterYearPlus:
 
                 if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
                     if language.lower() == LANGUAGE.lower():
-                        self.results.send(MsgType.RESULT, client_id, message_id, (message_id, MsgType.RESULT), (producer_id, key), QueryId.Q1, url, date_modified)
+                        self.results.send(MsgType.RESULT, client_id, message_id, "", QueryId.Q1, url, date_modified)
 
                     if self.sections.intersection(section.lower() for section in sections):
-                        self.images.send(MsgType.GET_IMAGE, client_id, message_id, (message_id, MsgType.GET_IMAGE), (producer_id, key), url, name, image_url)
+                        self.images.send(MsgType.GET_IMAGE, client_id, message_id, "", url, name, image_url)
 
             elif message_type == MsgType.END_OF_RECORDS:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q1)
-                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), (producer_id, key), f"filter_{ID}")
+                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q1)
+                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, "end")
         except Exception:
             logging.exception("Error processing message")
             nack()
             raise
 
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
 
     def close(self):

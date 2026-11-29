@@ -41,7 +41,7 @@ class Splitter:
         )
 
         self.publisher = MessagePublisher(
-            self.output_exchange, f"storage/splitter_{ID}.wal", get_routing_key=self._routing_key
+            self.output_exchange, f"storage/splitter_{ID}.wal", f"splitter_{ID}", get_routing_key=self._routing_key
         )
         self.stopwords = self._load_stopwords("english") | self._load_stopwords("french")
 
@@ -62,7 +62,7 @@ class Splitter:
 
         return set(stopwords_list)
 
-    def _split_and_send(self, client_id, message_id, article, source):
+    def _split_and_send(self, client_id, message_id, article):
         url, language, date_modified, abstract = article
         text = "".join(char if char.isalnum() or char == "_" else " "
                        for char in abstract.lower())
@@ -84,25 +84,22 @@ class Splitter:
         for key, batch in batches.items():
             if self.shutdown.requested.is_set():
                 break
-            self.publisher.send(MsgType.WORD_BATCH, client_id, message_id, (message_id, MsgType.WORD_BATCH, key), source, language, batch)
+            self.publisher.send(MsgType.WORD_BATCH, client_id, message_id, f"words:{key}", language, batch)
         if word_count:
-            self.publisher.send(
-                MsgType.WORD_YEAR_AMOUNT, client_id, message_id, (message_id, MsgType.WORD_YEAR_AMOUNT), source, url, date_modified, sum(word_count.values())
-            )
+            self.publisher.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, "amount", url, date_modified, sum(word_count.values()))
 
     def process_message(self, message, ack, nack):
         try:
             message_type, fields = deserialize_msg(message)
-            client_id, message_id, producer_id, key, *fields = fields
-            producer = (client_id, producer_id)
-            if self.last_received.get(producer) == key:
+            client_id, message_id, producer_id, *fields = fields
+            if self.last_received.get(producer_id) == message_id:
                 ack()
                 return
             if message_type == MsgType.SPLITTER_ARTICLE:
-                self._split_and_send(client_id, message_id, fields, source=(producer_id, key))
+                self._split_and_send(client_id, message_id, fields)
 
             elif message_type == MsgType.END_OF_RECORDS:
-                self.publisher.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), f"splitter_{ID}")
+                self.publisher.send(message_type, client_id, message_id, "end")
 
             else:
                 raise ValueError(f"Unexpected splitter message type: {message_type}")
@@ -111,7 +108,7 @@ class Splitter:
             logging.exception("Could not process splitter input")
             nack()
             raise
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
 
     def close(self):

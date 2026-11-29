@@ -39,7 +39,7 @@ class JoinFilter:
         )
 
         self.eofs = EofCounter(f"{STORAGE_PATH}/join_eofs", AGGREGATION_AMOUNT)
-        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/join.wal")
+        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/join.wal", "join")
         self.top_by_client = {} # Lista de palabras
 
     def _process_data(self, client_id, top_parcial):
@@ -53,8 +53,8 @@ class JoinFilter:
 
         self.top_by_client[client_id] = top_client[:TOP_SIZE]
 
-    def _all_tops_recieved(self, client_id, message_id, sender_id, source):
-        count = self.eofs.save(client_id, (message_id, sender_id))
+    def _all_tops_recieved(self, client_id, message_id, producer_id):
+        count = self.eofs.save(client_id, producer_id)
         if count < AGGREGATION_AMOUNT:
             return
         
@@ -66,8 +66,8 @@ class JoinFilter:
             for item in final_top
         ]
 
-        self.results.send(MsgType.RESULT, client_id, message_id, (message_id, MsgType.RESULT), source, QueryId.Q4, result)
-        self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), source, QueryId.Q4)
+        self.results.send(MsgType.RESULT, client_id, message_id, "result", QueryId.Q4, result)
+        self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q4)
 
     def _release_client(self, client_id):
         self.state.clear(client_id)
@@ -76,32 +76,34 @@ class JoinFilter:
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
-        if self.last_received.get(producer) == key:
+        client_id, message_id, producer_id, *fields = fields
+        if (self.last_received.get(producer_id) == message_id
+                or (self.results.last is not None
+                    and self.results.last[0] == message_id
+                    and "end" in self.results.last[1])):
             ack()
             return
         if message_type == MsgType.PARTIAL_TOP:
-            top_parcial, sender_id = fields
+            top_parcial, = fields
             self.state.save(client_id, message)
-            if self.state.pending == message or (message_id, sender_id) not in self.eofs.received.get(client_id, set()):
+            if self.state.pending == message or producer_id not in self.eofs.received.get(client_id, set()):
                 self._process_data(client_id, top_parcial)
-            self._all_tops_recieved(client_id, message_id, sender_id, source=(producer_id, key))
+            self._all_tops_recieved(client_id, message_id, producer_id)
         else:
             nack()
             return
         self.state.mark_processed(client_id)
         if self.eofs.get(client_id) >= AGGREGATION_AMOUNT:
             self._release_client(client_id)
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
 
     def _recover_state(self, record):
         message, context = record
         _, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, top_parcial, sender_id = fields
+        client_id, message_id, producer_id, top_parcial = fields
         self._process_data(client_id, top_parcial)
-        self.last_received[(client_id, producer_id)] = key
+        self.last_received[producer_id] = message_id
 
     def close(self):
         self.heartbeat.stop()
@@ -114,13 +116,10 @@ class JoinFilter:
     def start(self):
         try:
             self.eofs.recover()
-            self.results.recover()
+            client_id = self.results.recover()
             self.state.recover(self._recover_state)
-            if self.results.last is not None:
-                (client_id, source), sent = self.results.last
-                if any(key[-1] == MsgType.QUERY_END for key in sent):
-                    self._release_client(client_id)
-                    self.last_received[(client_id, source[0])] = source[1]
+            if self.results.last is not None and "end" in self.results.last[1]:
+                self._release_client(client_id)
             self.heartbeat.start()
         except Exception:
             self.close()

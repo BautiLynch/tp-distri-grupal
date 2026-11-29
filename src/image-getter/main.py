@@ -42,7 +42,7 @@ class ImageGetter:
             MOM_HOST, OUTPUT_EXCHANGE, [], consume=False
         )
 
-        self.results = MessagePublisher(self.output_exchange, f"storage/image_getter_{ID}.wal")
+        self.results = MessagePublisher(self.output_exchange, f"storage/image_getter_{ID}.wal", f"image_getter_{ID}")
         self.eofs = EofCounter(f"storage/image_getter_{ID}_eofs", FILTER_YEAR_PLUS_AMOUNT)
         self.rate_limited_until = 0
 
@@ -56,9 +56,11 @@ class ImageGetter:
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
-        if self.last_received.get(producer) == key:
+        client_id, message_id, producer_id, *fields = fields
+        if (self.last_received.get(producer_id) == message_id
+                or (self.results.last is not None
+                    and self.results.last[0] == message_id
+                    and "end" in self.results.last[1])):
             ack()
             return
         if message_type == MsgType.GET_IMAGE:
@@ -85,18 +87,18 @@ class ImageGetter:
                     self.rate_limited_until = time.time() + delay
                     logging.debug("Wikimedia returned 429; skipping downloads for %s seconds", delay)
                 image = b""
-            self.results.send(MsgType.RESULT, client_id, message_id, (message_id, MsgType.RESULT), (producer_id, key), QueryId.Q2, name, url, image)
+            self.results.send(MsgType.RESULT, client_id, message_id, "", QueryId.Q2, name, url, image)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, (message_id, fields[0]))
+            count = self.eofs.save(client_id, producer_id)
             if count == FILTER_YEAR_PLUS_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q2)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q2)
                 self.eofs.clear(client_id)
 
         else:
             nack()
             return
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
 
     def close(self):
@@ -110,7 +112,9 @@ class ImageGetter:
     def start(self):
         try:
             self.eofs.recover()
-            self.results.recover()
+            client_id = self.results.recover()
+            if self.results.last is not None and "end" in self.results.last[1]:
+                self.eofs.clear(client_id)
             self.heartbeat.start()
         except Exception:
             self.close()

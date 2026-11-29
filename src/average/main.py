@@ -46,7 +46,7 @@ class Average:
         self.eofs = EofCounter(f"{STORAGE_PATH}/average_{ID}_eofs", FILTER_YEAR_AMOUNT)
         self.storage = storage.Storage(STORAGE_PATH)
         self.results = MessagePublisher(
-            self.output_exchange, f"{STORAGE_PATH}/average_{ID}.wal",
+            self.output_exchange, f"{STORAGE_PATH}/average_{ID}.wal", f"average_{ID}",
             get_routing_key=self._routing_key,
         )
 
@@ -55,8 +55,8 @@ class Average:
             return hashing.get_hash_key(f"{client_id}_{fields[0]}", FILTER_AVERAGE_AMOUNT)
         return None
 
-    def _process_eof(self, client_id, message_id, sender_id, source):
-        count = self.eofs.save(client_id, (message_id, sender_id))
+    def _process_eof(self, client_id, message_id, producer_id):
+        count = self.eofs.save(client_id, producer_id)
         if count != FILTER_YEAR_AMOUNT:
             return
 
@@ -64,9 +64,9 @@ class Average:
         formatted_date = date.isoformat()
         
         for url, amount in self.urls_by_client.get(client_id, {}).items():
-            self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, (url, MsgType.WORD_YEAR_AMOUNT), source, url, formatted_date, amount)
+            self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, "url:" + url, url, formatted_date, amount)
         
-        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), source, f"average_{ID}")
+        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, "end")
         self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -76,9 +76,11 @@ class Average:
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
-        if self.last_received.get(producer) == key:
+        client_id, message_id, producer_id, *fields = fields
+        if (self.last_received.get(producer_id) == message_id
+                or (self.results.last is not None
+                    and self.results.last[0] == message_id
+                    and "end" in self.results.last[1])):
             ack()
             return
         if message_type == MsgType.WORD_YEAR_AMOUNT:
@@ -88,22 +90,22 @@ class Average:
             urls[url] = urls.get(url, 0) + amount
 
         elif message_type == MsgType.END_OF_RECORDS:
-            self._process_eof(client_id, message_id, fields[0], source=(producer_id, key))
+            self._process_eof(client_id, message_id, producer_id)
         else:
             nack()
             return
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             self.state.mark_processed(client_id)
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
 
     def _recover_state(self, record):
         message, context = record
         _, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, url, date_modified, amount = fields
+        client_id, message_id, producer_id, url, date_modified, amount = fields
         urls = self.urls_by_client.setdefault(client_id, {})
         urls[url] = urls.get(url, 0) + amount
-        self.last_received[(client_id, producer_id)] = key
+        self.last_received[producer_id] = message_id
 
     def close(self):
         self.heartbeat.stop()
@@ -116,13 +118,10 @@ class Average:
     def start(self):
         try:
             self.eofs.recover()
-            self.results.recover()
+            client_id = self.results.recover()
             self.state.recover(self._recover_state)
-            if self.results.last is not None:
-                (client_id, source), sent = self.results.last
-                if any(key[-1] == MsgType.END_OF_RECORDS for key in sent):
-                    self._release_client(client_id)
-                    self.last_received[(client_id, source[0])] = source[1]
+            if self.results.last is not None and "end" in self.results.last[1]:
+                self._release_client(client_id)
             self.heartbeat.start()
         except Exception:
             self.close()

@@ -38,7 +38,7 @@ test: up
 	status=$$?; \
 	cat verificacion.log; \
 	docker compose logs >> ejecucion.log; \
-	docker compose --progress quiet down || status=$$?; \
+	docker compose --progress quiet down -v || status=$$?; \
 	wait "$$logs_pid" 2>/dev/null; \
 	exit $$status
 
@@ -48,7 +48,7 @@ verify:
 	python3 tools/verificar.py --referencia "$(REFERENCIA)" --compose docker-compose.yaml
 
 down:
-	docker compose down
+	docker compose down -v
 
 chaos:
 	python3 tools/chaos_monkey.py
