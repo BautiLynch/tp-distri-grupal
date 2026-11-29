@@ -11,6 +11,7 @@ from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
 from common.message_protocol.internal import deserialize_msg, MsgType
+from common.message_protocol.fields import encode_fields
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
@@ -64,10 +65,17 @@ class AggregationFilter:
         self.eofs.clear(client_id)
         self.words_by_client.pop(client_id, None)
 
+    def _process_words(self, client_id, words):
+        counts = self.words_by_client.setdefault(client_id, {})
+        for word in words:
+            # Q4 cuenta abstracts que contienen la palabra, no repeticiones.
+            counts[word] = counts.get(word, 0) + 1
+
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, *fields = fields
-        if (self.last_received.get(producer_id) == message_id
+        last = self.last_received.get(producer_id)
+        if ((last is not None and last[1] == message_id)
                 or (self.results.last is not None
                     and self.results.last[0] == message_id
                     and "end" in self.results.last[1])):
@@ -75,11 +83,9 @@ class AggregationFilter:
             return
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
-            self.state.save(client_id, message)
-            counts = self.words_by_client.setdefault(client_id, {})
-            for word in words:
-                # Q4 cuenta abstracts que contienen la palabra, no repeticiones.
-                counts[word] = counts.get(word, 0) + 1
+            record = encode_fields(client_id, message_id, producer_id, language, words)
+            self.state.save(client_id, record)
+            self._process_words(client_id, words)
             
         elif message_type == MsgType.END_OF_RECORDS:
             self._process_eof(client_id, message_id, producer_id)
@@ -88,17 +94,15 @@ class AggregationFilter:
             return
         if message_type == MsgType.WORD_BATCH:
             self.state.mark_processed(client_id)
-        self.last_received[producer_id] = message_id
+        self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
 
-    def _recover_state(self, record):
-        message, context = record
-        _, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, language, words = fields
-        counts = self.words_by_client.setdefault(client_id, {})
-        for word in words:
-            counts[word] = counts.get(word, 0) + 1
-        self.last_received[producer_id] = message_id
+    def _recover_state(self, sequence, record):
+        client_id, message_id, producer_id, language, words = record
+        self._process_words(client_id, words)
+        last = self.last_received.get(producer_id)
+        if last is None or sequence > last[0]:
+            self.last_received[producer_id] = (sequence, message_id)
 
     def close(self):
         self.heartbeat.stop()

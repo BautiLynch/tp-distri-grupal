@@ -10,6 +10,7 @@ from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
 from common.message_protocol.internal import deserialize_msg, MsgType
+from common.message_protocol.fields import encode_fields
 from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
@@ -43,10 +44,19 @@ class FilterLanguage:
         self.words_by_client = {}
         self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_language_{ID}.wal", f"filter_language_{ID}")
 
+    def _process_word(self, client_id, language, word):
+        word_sent = self.words_by_client.setdefault(client_id, {})
+        language_sent = word_sent.setdefault(word, set())
+        if language in language_sent:
+            return False
+        language_sent.add(language)
+        return len(language_sent) == 2
+
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, *fields = fields
-        if (self.last_received.get(producer_id) == message_id
+        last = self.last_received.get(producer_id)
+        if ((last is not None and last[1] == message_id)
                 or (self.results.last is not None
                     and self.results.last[0] == message_id
                     and "end" in self.results.last[1])):
@@ -54,15 +64,11 @@ class FilterLanguage:
             return
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
-            self.state.save(client_id, message)
-            word_sent = self.words_by_client.setdefault(client_id, {})
+            record = encode_fields(client_id, message_id, producer_id, language, words)
+            self.state.save(client_id, record)
             for word in words:
-                language_sent = word_sent.get(word, set())
-                if language not in language_sent:
-                    language_sent.add(language)
-                    word_sent[word] = language_sent
-                    if len(language_sent) == 2:
-                        self.results.send(MsgType.RESULT, client_id, message_id, "word:" + word, QueryId.Q3, word)
+                if self._process_word(client_id, language, word):
+                    self.results.send(MsgType.RESULT, client_id, message_id, "word:" + word, QueryId.Q3, word)
 
         elif message_type == MsgType.END_OF_RECORDS:
             count = self.eofs.save(client_id, producer_id)
@@ -75,7 +81,7 @@ class FilterLanguage:
             return
         if message_type == MsgType.WORD_BATCH:
             self.state.mark_processed(client_id)
-        self.last_received[producer_id] = message_id
+        self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
 
     def _release_client(self, client_id):
@@ -83,14 +89,13 @@ class FilterLanguage:
         self.eofs.clear(client_id)
         self.words_by_client.pop(client_id, None)
 
-    def _recover_state(self, record):
-        message, context = record
-        _, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, language, words = fields
-        word_sent = self.words_by_client.setdefault(client_id, {})
+    def _recover_state(self, sequence, record):
+        client_id, message_id, producer_id, language, words = record
         for word in words:
-            word_sent.setdefault(word, set()).add(language)
-        self.last_received[producer_id] = message_id
+            self._process_word(client_id, language, word)
+        last = self.last_received.get(producer_id)
+        if last is None or sequence > last[0]:
+            self.last_received[producer_id] = (sequence, message_id)
 
     def close(self):
         self.heartbeat.stop()

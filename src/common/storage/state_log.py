@@ -1,7 +1,10 @@
 import os
 
-from common.message_protocol.fields import encode_fields, decode_fields
+from common.message_protocol.fields import decode_fields
 from common.storage.wal import WriteAheadLog, PROCESSED
+
+
+SEQUENCE_SIZE = 8
 
 
 class StateLog:
@@ -10,13 +13,15 @@ class StateLog:
         os.makedirs(directory, exist_ok=True)
         self.wals = {}
         self.pending = None
+        self.sequence = 0
 
-    def save(self, client_id, message, context=0):
+    def save(self, client_id, record):
         if client_id not in self.wals:
             path = os.path.join(self.directory, f"{client_id}.wal")
             self.wals[client_id] = WriteAheadLog(path)
-        record = encode_fields(message, context)
-        self.wals[client_id].save(record)
+        sequence = self.sequence + 1
+        self.wals[client_id].save(sequence.to_bytes(SEQUENCE_SIZE, "big") + record)
+        self.sequence = sequence
 
     def mark_processed(self, client_id):
         self.wals[client_id].mark_processed()
@@ -38,12 +43,14 @@ class StateLog:
             entry = wal.read()
             while entry is not None:
                 status, record = entry
-                fields = decode_fields(record)
+                sequence = int.from_bytes(record[:SEQUENCE_SIZE], "big")
+                self.sequence = max(self.sequence, sequence)
+                record = record[SEQUENCE_SIZE:]
                 if status == PROCESSED:
-                    restore_state(fields)
+                    restore_state(sequence, decode_fields(record))
                     pending = None
                 else:
-                    pending = fields[0]
+                    pending = record
                 entry = wal.read()
             if pending is not None:
                 self.pending = pending
