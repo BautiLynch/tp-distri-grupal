@@ -40,7 +40,6 @@ class AggregationFilter:
         )
         self.eofs = EofCounter(f"{STORAGE_PATH}/aggregation_{ID}_eofs", SPLITTER_AMOUNT)
         self.words_by_client = {}
-        self.storage = storage.Storage(STORAGE_PATH)
         self.results = MessagePublisher(
             self.output_queue, f"{STORAGE_PATH}/aggregation_{ID}.wal", f"aggregation_{ID}",
             get_routing_key=lambda message_type, client_id, fields: None,

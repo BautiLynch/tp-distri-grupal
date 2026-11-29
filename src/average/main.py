@@ -45,7 +45,6 @@ class Average:
 
         self.urls_by_client = {}
         self.eofs = EofCounter(f"{STORAGE_PATH}/average_{ID}_eofs", FILTER_YEAR_AMOUNT)
-        self.storage = storage.Storage(STORAGE_PATH)
         self.results = MessagePublisher(
             self.output_exchange, f"{STORAGE_PATH}/average_{ID}.wal", f"average_{ID}",
             get_routing_key=self._routing_key,
