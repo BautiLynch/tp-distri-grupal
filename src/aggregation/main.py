@@ -11,7 +11,6 @@ from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
 from common.message_protocol.internal import deserialize_msg, MsgType
-from common.message_protocol.fields import encode_fields
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
@@ -82,8 +81,7 @@ class AggregationFilter:
             return
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
-            record = encode_fields(client_id, message_id, producer_id, language, words)
-            self.state.save(client_id, record)
+            self.state.save(client_id, message)
             self._process_words(client_id, words)
             
         elif message_type == MsgType.END_OF_RECORDS:
@@ -97,7 +95,8 @@ class AggregationFilter:
         ack()
 
     def _recover_state(self, sequence, record):
-        client_id, message_id, producer_id, language, words = record
+        _, fields = deserialize_msg(record)
+        client_id, message_id, producer_id, language, words = fields
         self._process_words(client_id, words)
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:

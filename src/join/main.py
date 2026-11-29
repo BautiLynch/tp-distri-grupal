@@ -11,7 +11,6 @@ from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
 from common.key_item import KeyItem
 from common.message_protocol.internal import deserialize_msg, MsgType
-from common.message_protocol.fields import encode_fields
 from common.message_protocol.queries import QueryId
 
 MOM_HOST = os.environ["MOM_HOST"]
@@ -87,10 +86,8 @@ class JoinFilter:
             return
         if message_type == MsgType.PARTIAL_TOP:
             top_parcial, = fields
-            record = encode_fields(client_id, message_id, producer_id, top_parcial)
-            self.state.save(client_id, record)
-            if self.state.pending == record or producer_id not in self.eofs.received.get(client_id, set()):
-                self._process_data(client_id, top_parcial)
+            self.state.save(client_id, message)
+            self._process_data(client_id, top_parcial)
             self._all_tops_recieved(client_id, message_id, producer_id)
         else:
             nack()
@@ -102,7 +99,8 @@ class JoinFilter:
         ack()
 
     def _recover_state(self, sequence, record):
-        client_id, message_id, producer_id, top_parcial = record
+        _, fields = deserialize_msg(record)
+        client_id, message_id, producer_id, top_parcial = fields
         self._process_data(client_id, top_parcial)
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:

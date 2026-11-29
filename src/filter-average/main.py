@@ -11,7 +11,7 @@ from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
 from common.message_protocol.internal import deserialize_msg, MsgType
-from common.message_protocol.fields import encode_fields
+from common.message_protocol.fields import encode_fields, decode_fields
 from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
@@ -110,7 +110,7 @@ class FilterAverage:
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
             average_ready = int(client_id in self.average_by_client)
-            record = encode_fields(client_id, message_id, producer_id, url, date_modified, amount, average_ready)
+            record = encode_fields(message, average_ready)
             self.state.save(client_id, record)
 
             if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
@@ -130,7 +130,9 @@ class FilterAverage:
         ack()
 
     def _recover_state(self, sequence, record):
-        client_id, message_id, producer_id, url, date_modified, amount, average_ready = record
+        message, average_ready = decode_fields(record)
+        _, fields = deserialize_msg(message)
+        client_id, message_id, producer_id, url, date_modified, amount = fields
         if average_ready and client_id not in self.average_by_client:
             self._calculate_average(client_id)
         if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:

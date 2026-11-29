@@ -10,7 +10,6 @@ from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
 from common.message_protocol.internal import deserialize_msg, MsgType
-from common.message_protocol.fields import encode_fields
 from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
@@ -64,8 +63,7 @@ class FilterLanguage:
             return
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
-            record = encode_fields(client_id, message_id, producer_id, language, words)
-            self.state.save(client_id, record)
+            self.state.save(client_id, message)
             for word in words:
                 if self._process_word(client_id, language, word):
                     self.results.send(MsgType.RESULT, client_id, message_id, "word:" + word, QueryId.Q3, word)
@@ -90,7 +88,8 @@ class FilterLanguage:
         self.words_by_client.pop(client_id, None)
 
     def _recover_state(self, sequence, record):
-        client_id, message_id, producer_id, language, words = record
+        _, fields = deserialize_msg(record)
+        client_id, message_id, producer_id, language, words = fields
         for word in words:
             self._process_word(client_id, language, word)
         last = self.last_received.get(producer_id)

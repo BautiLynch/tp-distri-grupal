@@ -1,6 +1,5 @@
 import os
 
-from common.message_protocol.fields import decode_fields
 from common.storage.wal import WriteAheadLog, PROCESSED
 
 
@@ -12,7 +11,6 @@ class StateLog:
         self.directory = directory
         os.makedirs(directory, exist_ok=True)
         self.wals = {}
-        self.pending = None
         self.sequence = 0
 
     def save(self, client_id, record):
@@ -25,7 +23,6 @@ class StateLog:
 
     def mark_processed(self, client_id):
         self.wals[client_id].mark_processed()
-        self.pending = None
 
     def clear(self, client_id):
         wal = self.wals.pop(client_id, None)
@@ -39,7 +36,6 @@ class StateLog:
             client_id = int(filename[:-4])
             wal = WriteAheadLog(os.path.join(self.directory, filename))
             self.wals[client_id] = wal
-            pending = None
             entry = wal.read()
             while entry is not None:
                 status, record = entry
@@ -47,13 +43,8 @@ class StateLog:
                 self.sequence = max(self.sequence, sequence)
                 record = record[SEQUENCE_SIZE:]
                 if status == PROCESSED:
-                    restore_state(sequence, decode_fields(record))
-                    pending = None
-                else:
-                    pending = record
+                    restore_state(sequence, record)
                 entry = wal.read()
-            if pending is not None:
-                self.pending = pending
 
     def close(self):
         for wal in self.wals.values():
