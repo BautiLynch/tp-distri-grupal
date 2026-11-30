@@ -6,6 +6,7 @@ from uuid import uuid4
 from common import middleware, message_protocol
 from common.message_protocol.fields import encode_fields
 from common.storage.wal import WriteAheadLog
+from common.socket_options import configure_keepalive
 from helpers import preprocess_article, parse_article
 
 MOM_HOST = os.environ["MOM_HOST"]
@@ -20,11 +21,25 @@ STORAGE_PATH = os.environ.get("STORAGE_PATH", "storage")
 
 def publish_eof(wal, message, filter_exchange, splitter_exchange):
     wal.save(encode_fields("EOF_R", message))
+    details = None
+    if logging.getLogger().isEnabledFor(logging.DEBUG):
+        _, details = message_protocol.internal.deserialize_msg(message)
+        logging.debug(
+            "Client %s EOF saved to WAL (message=%s, disconnected=%s)",
+            details[0], details[1].hex(), details[-1],
+        )
     filter_exchange.send(message)
+    if details is not None:
+        logging.debug("Client %s EOF published to filters (message=%s)", details[0], details[1].hex())
     splitter_exchange.send(message)
     wal.mark_processed()
     wal.save(encode_fields("EOF_S"))
     wal.mark_processed()
+    if details is not None:
+        logging.debug(
+            "Client %s EOF published to filters and splitters; WAL completed (message=%s, disconnected=%s)",
+            details[0], details[1].hex(), details[-1],
+        )
 
 class ClientGateway:
     def __init__(self, client_socket, client_id, sigterm_received):
@@ -40,6 +55,7 @@ class ClientGateway:
     def run(self):
         if self.sigterm_received.value:
             return
+        configure_keepalive(self.client_socket)
         self.wal = WriteAheadLog(f"{STORAGE_PATH}/gateway_client_{self.client_id}.wal")
         self.filter_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, FILTER_PREFIX, [str(index) for index in range(FILTER_AMOUNT)], consume=False
@@ -56,6 +72,7 @@ class ClientGateway:
             elif message_type == message_protocol.external.MsgType.END_OF_RECORDS:
                 self.send_eof(False)
                 message_protocol.external.send_msg(self.client_socket, message_protocol.external.MsgType.ACK)
+                logging.debug("Client %s upload acknowledged after %s articles", self.client_id, self.article_index)
                 return
             else:
                 raise ValueError("Expected an article or end of records")
@@ -117,5 +134,6 @@ class ClientGateway:
         except OSError as error:
             logging.debug("Client already disconnected: %s", error)
         self.client_socket.close()
+        logging.debug("Client %s gateway resources closed after %s articles", self.client_id, self.article_index)
 
 

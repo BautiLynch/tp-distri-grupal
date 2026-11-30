@@ -62,9 +62,11 @@ class FilterYearPlus:
             message_type, fields = deserialize_msg(message)
             client_id, message_id, producer_id, key, *fields = fields
             producer = (client_id, producer_id)
+
             if self.last_received.get(producer) == key:
                 ack()
                 return
+            
             if message_type == MsgType.FILTER_ARTICLE:
                 name, url, language, date_modified, image_url, sections = fields
 
@@ -74,10 +76,15 @@ class FilterYearPlus:
 
                     if self.sections.intersection(section.lower() for section in sections):
                         self.images.send(MsgType.GET_IMAGE, client_id, message_id, (message_id, MsgType.GET_IMAGE), (producer_id, key), url, name, image_url)
-
             elif message_type == MsgType.END_OF_RECORDS:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q1, False)
-                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), (producer_id, key), f"filter_{ID}", False)
+                logging.debug(
+                    "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                    f"filter_{ID}", MsgType(message_type).name, client_id, producer_id,
+                    message_id.hex(), fields[-1],
+                )
+                disconnected, = fields
+                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q1, disconnected)
+                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), (producer_id, key), f"filter_{ID}", disconnected)
         except Exception:
             logging.exception("Error processing message")
             nack()

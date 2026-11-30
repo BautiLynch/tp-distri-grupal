@@ -177,68 +177,6 @@ services:
         source: ./output
         target: /output
         type: bind
-  client_1:
-    build:
-      context: ./src
-      dockerfile: client/Dockerfile
-    depends_on:
-      gateway:
-        condition: service_started
-        required: true
-      handler:
-        condition: service_started
-        required: true
-    environment:
-      CONNECTION_TIMEOUT: "10"
-      GATEWAY_HOST: gateway
-      GATEWAY_PORT: "5678"
-      INPUT_PATH: /datasets/2.jsonl
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      OUTPUT_DIR: /output/cliente_1
-      PYTHONUNBUFFERED: "1"
-    volumes:
-      - bind:
-          create_host_path: true
-        read_only: true
-        source: ./datasets
-        target: /datasets
-        type: bind
-      - bind:
-          create_host_path: true
-        source: ./output
-        target: /output
-        type: bind
-  client_2:
-    build:
-      context: ./src
-      dockerfile: client/Dockerfile
-    depends_on:
-      gateway:
-        condition: service_started
-        required: true
-      handler:
-        condition: service_started
-        required: true
-    environment:
-      CONNECTION_TIMEOUT: "10"
-      GATEWAY_HOST: gateway
-      GATEWAY_PORT: "5678"
-      INPUT_PATH: /datasets/3.jsonl
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      OUTPUT_DIR: /output/cliente_2
-      PYTHONUNBUFFERED: "1"
-    volumes:
-      - bind:
-          create_host_path: true
-        read_only: true
-        source: ./datasets
-        target: /datasets
-        type: bind
-      - bind:
-          create_host_path: true
-        source: ./output
-        target: /output
-        type: bind
   filter_0:
     container_name: filter_0
     build:
@@ -668,6 +606,8 @@ services:
     env_file: .env
     environment:
       ID: "0"
+      # Los monitores quedan en INFO para no llenarse de logs de debug
+      LOG_LEVEL: INFO
     volumes:
       - source: /var/run/docker.sock
         target: /var/run/docker.sock
@@ -687,6 +627,8 @@ services:
     env_file: .env
     environment:
       ID: "1"
+      # Los monitores quedan en INFO para no llenarse de logs de debug
+      LOG_LEVEL: INFO
     volumes:
       - source: /var/run/docker.sock
         target: /var/run/docker.sock
@@ -706,6 +648,8 @@ services:
     env_file: .env
     environment:
       ID: "2"
+      # Los monitores quedan en INFO para no llenarse de logs de debug
+      LOG_LEVEL: INFO
     volumes:
       - source: /var/run/docker.sock
         target: /var/run/docker.sock

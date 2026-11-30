@@ -58,9 +58,16 @@ class ImageGetter:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+
         if self.last_received.get(producer) == key:
             ack()
             return
+       
+        if message_type == MsgType.GET_IMAGE and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
+        
         if message_type == MsgType.GET_IMAGE:
             url, name, image_url = fields
             try:
@@ -86,16 +93,22 @@ class ImageGetter:
                     logging.debug("Wikimedia returned 429; skipping downloads for %s seconds", delay)
                 image = b""
             self.results.send(MsgType.RESULT, client_id, message_id, (message_id, MsgType.RESULT), (producer_id, key), QueryId.Q2, name, url, image)
-
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, (message_id, fields[0]))
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"image_getter_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            sender_id, disconnected = fields
+            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
             if count == FILTER_YEAR_PLUS_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q2, False)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q2, disconnected)
                 self.eofs.clear(client_id)
-
         else:
             nack()
             return
+        
         self.last_received[producer] = key
         ack()
 

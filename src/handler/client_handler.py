@@ -4,6 +4,7 @@ import signal
 import socket
 
 from common import middleware
+from common.socket_options import configure_keepalive
 from common.message_protocol.internal import deserialize_msg, MsgType as InternalMsgType
 from common.message_protocol.external import recv_msg, send_msg, MsgType as ExternalMsgType
 from common.message_protocol.queries import QueryId
@@ -34,6 +35,7 @@ class ClientHandler:
     def run(self):
         if self.stopping:
             return
+        configure_keepalive(self.client_socket)
         message_type, fields = recv_msg(self.client_socket)
         if message_type != ExternalMsgType.CLIENT_ID:
             raise ValueError("Expected a client ID to register the connection")
@@ -46,11 +48,14 @@ class ClientHandler:
         if self.stopping:
             return
         self.send_message(ExternalMsgType.ACK)
+        logging.debug("Client %s registered with result consumer", self.client_id)
         self.input_exchange.start_consuming(self.handle_result)
 
     def send_message(self, message_type, *fields):
         try:
             send_msg(self.client_socket, message_type, *fields)
+            if message_type == ExternalMsgType.END_OF_RECORDS:
+                logging.debug("Sent final EOF to client %s (disconnected=%s)", self.client_id, fields[0])
         except OSError:
             self.stopping = True
             raise
@@ -64,16 +69,27 @@ class ClientHandler:
                 ack()
                 return
             if message_type == InternalMsgType.QUERY_END:
-                query_id = QueryId(body[0])
-                self.query_end_counts[query_id] += 1
-                if self.query_end_counts[query_id] == QUERY_REPLICAS[query_id]:
-                    logging.info(
-                        "Client %s completed query %s", self.client_id, query_id.name,
+                query_id, disconnected = body
+                if disconnected:
+                    logging.debug("Client %s query %s cancelled by %s", self.client_id, query_id, producer_id)
+                    self.finished = True
+                    self.send_message(ExternalMsgType.END_OF_RECORDS, True)
+                else:
+                    query_id = QueryId(query_id)
+                    self.query_end_counts[query_id] += 1
+                    logging.debug(
+                        "Client %s received end of query %s from %s (%s/%s)",
+                        self.client_id, query_id.name, producer_id,
+                        self.query_end_counts[query_id], QUERY_REPLICAS[query_id],
                     )
-                    self.completed_queries.add(query_id)
-                self.finished = len(self.completed_queries) == len(QUERY_REPLICAS)
-                if self.finished:
-                    self.send_message(ExternalMsgType.END_OF_RECORDS, False)
+                    if self.query_end_counts[query_id] == QUERY_REPLICAS[query_id]:
+                        logging.info(
+                            "Client %s completed query %s", self.client_id, query_id.name,
+                        )
+                        self.completed_queries.add(query_id)
+                    self.finished = len(self.completed_queries) == len(QUERY_REPLICAS)
+                    if self.finished:
+                        self.send_message(ExternalMsgType.END_OF_RECORDS, False)
             elif message_type == InternalMsgType.RESULT:
                 self.send_message(ExternalMsgType.RESULT, *body)
             else:
@@ -109,5 +125,6 @@ class ClientHandler:
                 logging.exception("Could not close the client's result connection")
         self.shutdown_socket()
         self.client_socket.close()
+        logging.debug("Client %s handler resources closed", self.client_id)
 
 

@@ -26,7 +26,7 @@ setup:
 	mv "$$workdir/referencia.json" "$(REFERENCIA)"
 
 up:
-	docker compose --progress quiet up --build --quiet-build --menu=false --remove-orphans --detach 2>&1 | tee ejecucion.log
+	docker compose --progress quiet up --build --quiet-build --menu=false --remove-orphans --detach 2>&1
 
 logs:
 	docker compose logs --follow
