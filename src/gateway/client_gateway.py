@@ -6,6 +6,7 @@ from uuid import uuid4
 from common import middleware, message_protocol
 from common.message_protocol.fields import encode_fields
 from common.storage.wal import WriteAheadLog
+from common.socket_options import configure_keepalive
 from helpers import preprocess_article, parse_article
 
 MOM_HOST = os.environ["MOM_HOST"]
@@ -54,6 +55,7 @@ class ClientGateway:
     def run(self):
         if self.sigterm_received.value:
             return
+        configure_keepalive(self.client_socket)
         self.wal = WriteAheadLog(f"{STORAGE_PATH}/gateway_client_{self.client_id}.wal")
         self.filter_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, FILTER_PREFIX, [str(index) for index in range(FILTER_AMOUNT)], consume=False

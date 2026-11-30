@@ -9,6 +9,7 @@ import time
 import sys
 
 from common.message_protocol import external
+from common.socket_options import configure_keepalive
 from results import ResultWriter
 
 
@@ -95,6 +96,7 @@ class Client:
             if self.interrupted.is_set() or self.stopping.is_set():
                 connection.close()
                 raise InterruptedError("Client stopped")
+            configure_keepalive(connection)
         return connection
 
     def _raise_receiver_error(self):

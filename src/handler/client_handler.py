@@ -4,6 +4,7 @@ import signal
 import socket
 
 from common import middleware
+from common.socket_options import configure_keepalive
 from common.message_protocol.internal import deserialize_msg, MsgType as InternalMsgType
 from common.message_protocol.external import recv_msg, send_msg, MsgType as ExternalMsgType
 from common.message_protocol.queries import QueryId
@@ -34,6 +35,7 @@ class ClientHandler:
     def run(self):
         if self.stopping:
             return
+        configure_keepalive(self.client_socket)
         message_type, fields = recv_msg(self.client_socket)
         if message_type != ExternalMsgType.CLIENT_ID:
             raise ValueError("Expected a client ID to register the connection")
