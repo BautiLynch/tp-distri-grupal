@@ -45,13 +45,16 @@ class FilterLanguage:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+
         if self.last_received.get(producer) == key:
             ack()
             return
+        
         if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
             self.last_received[producer] = key
             ack()
             return
+        
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
             word_sent = self.words_by_client.setdefault(client_id, {})
@@ -62,8 +65,12 @@ class FilterLanguage:
                     word_sent[word] = language_sent
                     if len(language_sent) == 2:
                         self.results.send(MsgType.RESULT, client_id, message_id, (word, MsgType.RESULT), (producer_id, key), QueryId.Q3, word)
-
         elif message_type == MsgType.END_OF_RECORDS:
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_language_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
             sender_id, disconnected = fields
             count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
             disconnected = self.eofs.is_disconnected(client_id)
@@ -72,7 +79,6 @@ class FilterLanguage:
             if count == SPLITTER_AMOUNT:
                 self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q3, disconnected)
                 self._release_client(client_id)
-
         else:
             nack()
             return

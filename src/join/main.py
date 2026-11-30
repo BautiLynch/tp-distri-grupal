@@ -80,15 +80,22 @@ class JoinFilter:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+
         if self.last_received.get(producer) == key:
             ack()
             return
+       
         if message_type == MsgType.PARTIAL_TOP:
             top_parcial, sender_id = fields
             if not self.eofs.is_disconnected(client_id) and (message_id, sender_id) not in self.eofs.received.get(client_id, set()):
                 self._process_data(client_id, top_parcial)
             self._all_tops_recieved(client_id, message_id, sender_id, source=(producer_id, key))
         elif message_type == MsgType.END_OF_RECORDS:
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                "join", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), False if message_type == MsgType.PARTIAL_TOP else fields[-1],
+            )
             sender_id, disconnected = fields
             if not disconnected:
                 raise ValueError("Join expects a partial top or a cancellation EOF")
@@ -98,6 +105,7 @@ class JoinFilter:
         else:
             nack()
             return
+        
         self.last_received[producer] = key
         ack()
 

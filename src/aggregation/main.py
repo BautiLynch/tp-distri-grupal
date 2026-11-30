@@ -68,21 +68,28 @@ class AggregationFilter:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+        
         if self.last_received.get(producer) == key:
             ack()
             return
+        
         if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
             self.last_received[producer] = key
             ack()
             return
+        
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
             counts = self.words_by_client.setdefault(client_id, {})
             for word in words:
                 # Q4 cuenta abstracts que contienen la palabra, no repeticiones.
                 counts[word] = counts.get(word, 0) + 1
-            
         elif message_type == MsgType.END_OF_RECORDS:
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"aggregation_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
             self._process_eof(client_id, message_id, *fields, source=(producer_id, key))
         else:
             nack()

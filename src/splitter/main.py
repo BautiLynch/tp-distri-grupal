@@ -95,16 +95,21 @@ class Splitter:
             message_type, fields = deserialize_msg(message)
             client_id, message_id, producer_id, key, *fields = fields
             producer = (client_id, producer_id)
+
             if self.last_received.get(producer) == key:
                 ack()
                 return
+            
             if message_type == MsgType.SPLITTER_ARTICLE:
                 self._split_and_send(client_id, message_id, fields, source=(producer_id, key))
-
             elif message_type == MsgType.END_OF_RECORDS:
+                logging.debug(
+                    "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                    f"splitter_{ID}", MsgType(message_type).name, client_id, producer_id,
+                    message_id.hex(), fields[-1],
+                )
                 disconnected, = fields
                 self.publisher.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), f"splitter_{ID}", disconnected)
-
             else:
                 raise ValueError(f"Unexpected splitter message type: {message_type}")
             
@@ -112,6 +117,7 @@ class Splitter:
             logging.exception("Could not process splitter input")
             nack()
             raise
+        
         self.last_received[producer] = key
         ack()
 

@@ -95,13 +95,16 @@ class FilterAverage:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+
         if self.last_received.get(producer) == key:
             ack()
             return
+        
         if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
             self.last_received[producer] = key
             ack()
             return
+        
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
 
@@ -110,10 +113,13 @@ class FilterAverage:
                 words_by_url[url] = words_by_url.get(url, 0) + amount
             else:
                 self._process_abstract(client_id, message_id, url, amount, source=(producer_id, key))
-
         elif message_type in (MsgType.BASELINE_END, MsgType.END_OF_RECORDS):
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_average_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
             self._process_eof(client_id, message_id, message_type, *fields, source=(producer_id, key))
-
         else:
             nack()
             return
