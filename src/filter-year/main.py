@@ -65,6 +65,10 @@ class FilterYear:
         if self.last_received.get(producer) == key:
             ack()
             return
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
             
@@ -76,11 +80,13 @@ class FilterYear:
                 self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), *fields)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, (message_id, fields[0]))
+            sender_id, disconnected = fields
+            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
 
             if count == SPLITTER_AMOUNT:
-                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, (message_id, MsgType.BASELINE_END), (producer_id, key), f"filter_year_{ID}", False)
-                self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), f"filter_year_{ID}", False)
+                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, (message_id, MsgType.BASELINE_END), (producer_id, key), f"filter_year_{ID}", disconnected)
+                self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), f"filter_year_{ID}", disconnected)
                 self.eofs.clear(client_id)
 
         else:

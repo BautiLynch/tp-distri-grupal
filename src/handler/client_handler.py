@@ -64,16 +64,21 @@ class ClientHandler:
                 ack()
                 return
             if message_type == InternalMsgType.QUERY_END:
-                query_id = QueryId(body[0])
-                self.query_end_counts[query_id] += 1
-                if self.query_end_counts[query_id] == QUERY_REPLICAS[query_id]:
-                    logging.info(
-                        "Client %s completed query %s", self.client_id, query_id.name,
-                    )
-                    self.completed_queries.add(query_id)
-                self.finished = len(self.completed_queries) == len(QUERY_REPLICAS)
-                if self.finished:
-                    self.send_message(ExternalMsgType.END_OF_RECORDS, False)
+                query_id, disconnected = body
+                if disconnected:
+                    self.finished = True
+                    self.send_message(ExternalMsgType.END_OF_RECORDS, True)
+                else:
+                    query_id = QueryId(query_id)
+                    self.query_end_counts[query_id] += 1
+                    if self.query_end_counts[query_id] == QUERY_REPLICAS[query_id]:
+                        logging.info(
+                            "Client %s completed query %s", self.client_id, query_id.name,
+                        )
+                        self.completed_queries.add(query_id)
+                    self.finished = len(self.completed_queries) == len(QUERY_REPLICAS)
+                    if self.finished:
+                        self.send_message(ExternalMsgType.END_OF_RECORDS, False)
             elif message_type == InternalMsgType.RESULT:
                 self.send_message(ExternalMsgType.RESULT, *body)
             else:

@@ -61,6 +61,10 @@ class ImageGetter:
         if self.last_received.get(producer) == key:
             ack()
             return
+        if message_type == MsgType.GET_IMAGE and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
         if message_type == MsgType.GET_IMAGE:
             url, name, image_url = fields
             try:
@@ -88,9 +92,11 @@ class ImageGetter:
             self.results.send(MsgType.RESULT, client_id, message_id, (message_id, MsgType.RESULT), (producer_id, key), QueryId.Q2, name, url, image)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, (message_id, fields[0]))
+            sender_id, disconnected = fields
+            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
             if count == FILTER_YEAR_PLUS_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q2, False)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q2, disconnected)
                 self.eofs.clear(client_id)
 
         else:

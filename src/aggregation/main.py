@@ -43,18 +43,21 @@ class AggregationFilter:
             get_routing_key=lambda message_type, client_id, fields: None,
         )
 
-    def _process_eof(self, client_id, message_id, sender_id, source):
-        # for key in self.storage.load_key(client_id):
-        #    top_words[key.key] = top_words.get(key.key, 0) + key.amount
-
-        count = self.eofs.save(client_id, (message_id, sender_id))
+    def _process_eof(self, client_id, message_id, sender_id, disconnected, source):
+        count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.words_by_client.pop(client_id, None)
         if count == SPLITTER_AMOUNT:
-            top_parcial = heapq.nlargest(
-                TOP_SIZE,
-                self.words_by_client.get(client_id, {}).items(),
-                key=lambda item: item[1],
-            )
-            self.results.send(MsgType.PARTIAL_TOP, client_id, message_id, (message_id, MsgType.PARTIAL_TOP), source, top_parcial, f"aggregation_{ID}")
+            if disconnected:
+                self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), source, f"aggregation_{ID}", True)
+            else:
+                top_parcial = heapq.nlargest(
+                    TOP_SIZE,
+                    self.words_by_client.get(client_id, {}).items(),
+                    key=lambda item: item[1],
+                )
+                self.results.send(MsgType.PARTIAL_TOP, client_id, message_id, (message_id, MsgType.PARTIAL_TOP), source, top_parcial, f"aggregation_{ID}")
             self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -68,6 +71,10 @@ class AggregationFilter:
         if self.last_received.get(producer) == key:
             ack()
             return
+        if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
             counts = self.words_by_client.setdefault(client_id, {})
@@ -76,7 +83,7 @@ class AggregationFilter:
                 counts[word] = counts.get(word, 0) + 1
             
         elif message_type == MsgType.END_OF_RECORDS:
-            self._process_eof(client_id, message_id, fields[0], source=(producer_id, key))
+            self._process_eof(client_id, message_id, *fields, source=(producer_id, key))
         else:
             nack()
             return

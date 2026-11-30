@@ -51,12 +51,17 @@ class FilterAverage:
         self.average_by_client = {}
         self.pending_messages_by_client = {}
 
-    def _process_eof(self, client_id, message_id, message_type, sender_id, source):
-        total = self.eofs.save(client_id, (message_id, sender_id))
+    def _process_eof(self, client_id, message_id, message_type, sender_id, disconnected, source):
+        total = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.words_by_client.pop(client_id, None)
+            self.average_by_client.pop(client_id, None)
+            self.pending_messages_by_client.pop(client_id, None)
         if message_type == MsgType.BASELINE_END:
             baseline = self.baseline_eofs.save(client_id, (message_id, sender_id))
 
-        if message_type == MsgType.BASELINE_END and baseline == FILTER_YEAR_AMOUNT:
+        if not disconnected and message_type == MsgType.BASELINE_END and baseline == FILTER_YEAR_AMOUNT:
             words_by_url = self.words_by_client.get(client_id, {})
             amount_urls = len(words_by_url)
             amount_words = sum(words_by_url.values())
@@ -68,7 +73,7 @@ class FilterAverage:
                 self._process_abstract(client_id, message_id, url, amount_words, source=source)
 
         if total == FILTER_YEAR_AMOUNT + AVERAGE_AMOUNT:
-            self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), source, QueryId.Q5, False)
+            self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), source, QueryId.Q5, disconnected)
             self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -93,6 +98,10 @@ class FilterAverage:
         if self.last_received.get(producer) == key:
             ack()
             return
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
 
@@ -103,7 +112,7 @@ class FilterAverage:
                 self._process_abstract(client_id, message_id, url, amount, source=(producer_id, key))
 
         elif message_type in (MsgType.BASELINE_END, MsgType.END_OF_RECORDS):
-            self._process_eof(client_id, message_id, message_type, fields[0], source=(producer_id, key))
+            self._process_eof(client_id, message_id, message_type, *fields, source=(producer_id, key))
 
         else:
             nack()

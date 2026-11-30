@@ -53,8 +53,11 @@ class Average:
             return hashing.get_hash_key(f"{client_id}_{fields[0]}", FILTER_AVERAGE_AMOUNT)
         return None
 
-    def _process_eof(self, client_id, message_id, sender_id, source):
-        count = self.eofs.save(client_id, (message_id, sender_id))
+    def _process_eof(self, client_id, message_id, sender_id, disconnected, source):
+        count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.urls_by_client.pop(client_id, None)
         if count != FILTER_YEAR_AMOUNT:
             return
 
@@ -64,7 +67,7 @@ class Average:
         for url, amount in self.urls_by_client.get(client_id, {}).items():
             self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, (url, MsgType.WORD_YEAR_AMOUNT), source, url, formatted_date, amount)
         
-        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), source, f"average_{ID}", False)
+        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), source, f"average_{ID}", disconnected)
         self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -78,13 +81,17 @@ class Average:
         if self.last_received.get(producer) == key:
             ack()
             return
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
             urls = self.urls_by_client.setdefault(client_id, {})
             urls[url] = urls.get(url, 0) + amount
 
         elif message_type == MsgType.END_OF_RECORDS:
-            self._process_eof(client_id, message_id, fields[0], source=(producer_id, key))
+            self._process_eof(client_id, message_id, *fields, source=(producer_id, key))
         else:
             nack()
             return

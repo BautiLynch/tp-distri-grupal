@@ -48,6 +48,10 @@ class FilterLanguage:
         if self.last_received.get(producer) == key:
             ack()
             return
+        if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
             word_sent = self.words_by_client.setdefault(client_id, {})
@@ -60,9 +64,13 @@ class FilterLanguage:
                         self.results.send(MsgType.RESULT, client_id, message_id, (word, MsgType.RESULT), (producer_id, key), QueryId.Q3, word)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, (message_id, fields[0]))
+            sender_id, disconnected = fields
+            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
+            if disconnected:
+                self.words_by_client.pop(client_id, None)
             if count == SPLITTER_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q3, False)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q3, disconnected)
                 self._release_client(client_id)
 
         else:
