@@ -32,6 +32,12 @@ if SPLITTER_AMOUNT < 1:
 
 
 def initialize_worker():
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        force=True,
+    )
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
@@ -75,6 +81,10 @@ class Gateway:
             if not eof_sent:
                 pending_clients.append((client_id, path, pending_eof, eof_received))
 
+        logging.debug(
+            "Gateway recovery found %s pending clients; next client ID is %s",
+            len(pending_clients), self.next_client_id,
+        )
         if not pending_clients:
             return
 
@@ -90,6 +100,7 @@ class Gateway:
             for client_id, path, pending_eof, eof_received in pending_clients:
                 if self.shutdown_requested.is_set():
                     return
+                disconnected = not eof_received
                 if pending_eof is None:
                     message_id = uuid4().bytes
                     pending_eof = message_protocol.internal.serialize_msg(
@@ -100,6 +111,11 @@ class Gateway:
                     message_type, fields = message_protocol.internal.deserialize_msg(pending_eof)
                     if message_type != message_protocol.internal.MsgType.END_OF_RECORDS or fields[0] != client_id:
                         raise ValueError(f"Invalid pending EOF in {path}")
+                    disconnected = fields[-1]
+                logging.debug(
+                    "Recovering EOF for client %s (received=%s, disconnected=%s)",
+                    client_id, eof_received, disconnected,
+                )
                 wal = WriteAheadLog(path)
                 try:
                     publish_eof(wal, pending_eof, filter_exchange, splitter_exchange)
@@ -120,6 +136,7 @@ class Gateway:
         try:
             wal.save(encode_fields(client_id))
             wal.mark_processed()
+            logging.debug("Client %s registered in gateway WAL %s", client_id, wal.path)
         finally:
             wal.close()
 
@@ -179,6 +196,7 @@ class Gateway:
                                 logging.info("A new client has connected")
                                 client_id = self.next_client_id
                                 self.next_client_id += 1
+                                logging.debug("Assigned client ID %s; next available ID is %s", client_id, self.next_client_id)
                                 try:
                                     self.register_client(client_id)
                                 except Exception:

@@ -16,6 +16,7 @@ services:
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
       OUTPUT_QUEUE: join_queue
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -39,6 +40,7 @@ services:
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
       OUTPUT_QUEUE: join_queue
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -62,6 +64,7 @@ services:
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
       OUTPUT_QUEUE: join_queue
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -88,6 +91,7 @@ services:
       INPUT_EXCHANGE: average
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: filter_average
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STORAGE_PATH: /storage
       YEAR: "2021"
@@ -113,6 +117,7 @@ services:
       INPUT_EXCHANGE: average
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: filter_average
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STORAGE_PATH: /storage
       YEAR: "2021"
@@ -138,6 +143,7 @@ services:
       INPUT_EXCHANGE: average
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: filter_average
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STORAGE_PATH: /storage
       YEAR: "2021"
@@ -177,68 +183,6 @@ services:
         source: ./output
         target: /output
         type: bind
-  client_1:
-    build:
-      context: ./src
-      dockerfile: client/Dockerfile
-    depends_on:
-      gateway:
-        condition: service_started
-        required: true
-      handler:
-        condition: service_started
-        required: true
-    environment:
-      CONNECTION_TIMEOUT: "10"
-      GATEWAY_HOST: gateway
-      GATEWAY_PORT: "5678"
-      INPUT_PATH: /datasets/2.jsonl
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      OUTPUT_DIR: /output/cliente_1
-      PYTHONUNBUFFERED: "1"
-    volumes:
-      - bind:
-          create_host_path: true
-        read_only: true
-        source: ./datasets
-        target: /datasets
-        type: bind
-      - bind:
-          create_host_path: true
-        source: ./output
-        target: /output
-        type: bind
-  client_2:
-    build:
-      context: ./src
-      dockerfile: client/Dockerfile
-    depends_on:
-      gateway:
-        condition: service_started
-        required: true
-      handler:
-        condition: service_started
-        required: true
-    environment:
-      CONNECTION_TIMEOUT: "10"
-      GATEWAY_HOST: gateway
-      GATEWAY_PORT: "5678"
-      INPUT_PATH: /datasets/3.jsonl
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      OUTPUT_DIR: /output/cliente_2
-      PYTHONUNBUFFERED: "1"
-    volumes:
-      - bind:
-          create_host_path: true
-        read_only: true
-        source: ./datasets
-        target: /datasets
-        type: bind
-      - bind:
-          create_host_path: true
-        source: ./output
-        target: /output
-        type: bind
   filter_0:
     build:
       context: ./src
@@ -257,6 +201,7 @@ services:
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE_1: results
       OUTPUT_EXCHANGE_2: image_getter
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SECTIONS: Biography,Biographie
       YEAR: "2020"
@@ -278,6 +223,7 @@ services:
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE_1: results
       OUTPUT_EXCHANGE_2: image_getter
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SECTIONS: Biography,Biographie
       YEAR: "2020"
@@ -299,6 +245,7 @@ services:
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE_1: results
       OUTPUT_EXCHANGE_2: image_getter
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SECTIONS: Biography,Biographie
       YEAR: "2020"
@@ -318,6 +265,7 @@ services:
       INPUT_EXCHANGE: filter_average
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STORAGE_PATH: /storage
       YEAR: "2020"
@@ -342,6 +290,7 @@ services:
       INPUT_EXCHANGE: filter_average
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STORAGE_PATH: /storage
       YEAR: "2020"
@@ -366,6 +315,7 @@ services:
       INPUT_EXCHANGE: filter_average
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STORAGE_PATH: /storage
       YEAR: "2020"
@@ -388,6 +338,7 @@ services:
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -410,6 +361,7 @@ services:
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -432,6 +384,7 @@ services:
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -457,6 +410,7 @@ services:
       ID: "0"
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -483,6 +437,7 @@ services:
       ID: "1"
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -509,6 +464,7 @@ services:
       ID: "2"
       INPUT_EXCHANGE: splitter_output
       MOM_HOST: rabbitmq
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SPLITTER_AMOUNT: "3"
       STORAGE_PATH: /storage
@@ -605,6 +561,7 @@ services:
       HANDLER_PORT: "5679"
       HEARTBEAT_QUEUE: heartbeat
       MOM_HOST: rabbitmq
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: "5678"
@@ -628,6 +585,7 @@ services:
       INPUT_EXCHANGE: results
       HEARTBEAT_QUEUE: heartbeat
       MOM_HOST: rabbitmq
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       QUERY_1_REPLICAS: "3"
       QUERY_2_REPLICAS: "1"
@@ -652,6 +610,7 @@ services:
       INPUT_EXCHANGE: image_getter
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
   join:
     build:
@@ -667,6 +626,7 @@ services:
       INPUT_QUEUE: join_queue
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: results
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       TOP_SIZE: "20"
   monitor_0:
@@ -685,6 +645,7 @@ services:
       INPUT_QUEUE: heartbeat
       MONITOR_AMOUNT: "3"
       MOM_HOST: rabbitmq
+      LOG_LEVEL: INFO
       PYTHONUNBUFFERED: "1"
     volumes:
       - source: /var/run/docker.sock
@@ -706,6 +667,7 @@ services:
       INPUT_QUEUE: heartbeat
       MONITOR_AMOUNT: "3"
       MOM_HOST: rabbitmq
+      LOG_LEVEL: INFO
       PYTHONUNBUFFERED: "1"
     volumes:
       - source: /var/run/docker.sock
@@ -727,6 +689,7 @@ services:
       INPUT_QUEUE: heartbeat
       MONITOR_AMOUNT: "3"
       MOM_HOST: rabbitmq
+      LOG_LEVEL: INFO
       PYTHONUNBUFFERED: "1"
     volumes:
       - source: /var/run/docker.sock
@@ -774,6 +737,7 @@ services:
       INPUT_EXCHANGE: splitter
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: splitter_output
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STOPWORDS_PATH: /stopwords
   splitter_1:
@@ -793,6 +757,7 @@ services:
       INPUT_EXCHANGE: splitter
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: splitter_output
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STOPWORDS_PATH: /stopwords
   splitter_2:
@@ -812,6 +777,7 @@ services:
       INPUT_EXCHANGE: splitter
       MOM_HOST: rabbitmq
       OUTPUT_EXCHANGE: splitter_output
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       STOPWORDS_PATH: /stopwords
 volumes:

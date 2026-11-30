@@ -46,11 +46,14 @@ class ClientHandler:
         if self.stopping:
             return
         self.send_message(ExternalMsgType.ACK)
+        logging.debug("Client %s registered with result consumer", self.client_id)
         self.input_exchange.start_consuming(self.handle_result)
 
     def send_message(self, message_type, *fields):
         try:
             send_msg(self.client_socket, message_type, *fields)
+            if message_type == ExternalMsgType.END_OF_RECORDS:
+                logging.debug("Sent final EOF to client %s (disconnected=%s)", self.client_id, fields[0])
         except OSError:
             self.stopping = True
             raise
@@ -66,11 +69,17 @@ class ClientHandler:
             if message_type == InternalMsgType.QUERY_END:
                 query_id, disconnected = body
                 if disconnected:
+                    logging.debug("Client %s query %s cancelled by %s", self.client_id, query_id, producer_id)
                     self.finished = True
                     self.send_message(ExternalMsgType.END_OF_RECORDS, True)
                 else:
                     query_id = QueryId(query_id)
                     self.query_end_counts[query_id] += 1
+                    logging.debug(
+                        "Client %s received end of query %s from %s (%s/%s)",
+                        self.client_id, query_id.name, producer_id,
+                        self.query_end_counts[query_id], QUERY_REPLICAS[query_id],
+                    )
                     if self.query_end_counts[query_id] == QUERY_REPLICAS[query_id]:
                         logging.info(
                             "Client %s completed query %s", self.client_id, query_id.name,
@@ -114,5 +123,6 @@ class ClientHandler:
                 logging.exception("Could not close the client's result connection")
         self.shutdown_socket()
         self.client_socket.close()
+        logging.debug("Client %s handler resources closed", self.client_id)
 
 

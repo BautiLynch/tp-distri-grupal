@@ -55,6 +55,8 @@ class Client:
             self.interrupted.set()
         self.stopping.set()
         with self.connections_lock:
+            if self.connections:
+                logging.debug("Closing %s client connections", len(self.connections))
             for connection in self.connections:
                 try:
                     connection.shutdown(socket.SHUT_RDWR)
@@ -108,6 +110,7 @@ class Client:
         try:
             socket_call(external.send_msg, connection, external.MsgType.CLIENT_ID, client_id)
             expect_message(connection, external.MsgType.ACK)
+            logging.debug("Client %s registered with the handler", client_id)
             connection.settimeout(None)
             self.receiver_ready.set()
             received_count = 0
@@ -115,6 +118,7 @@ class Client:
                 message_type, fields = socket_call(external.recv_msg, connection)
                 if message_type == external.MsgType.END_OF_RECORDS:
                     disconnected, = fields
+                    logging.debug("Client %s received final EOF (disconnected=%s)", client_id, disconnected)
                     if disconnected:
                         raise ConnectionError("Handler cancelled the request")
                     return
@@ -161,6 +165,7 @@ class Client:
             self.receiver_ready.clear()
             self.receiver_errors = queue.SimpleQueue()
             attempt += 1
+            logging.debug("Starting request attempt %s from the beginning of %s", attempt, self.input_path)
             try:
                 self._run_attempt()
                 return
@@ -176,11 +181,14 @@ class Client:
 
     def _run_attempt(self):
         receiver = None
+        client_id = None
         with open(self.input_path, "rb") as source:
             with ResultWriter(self.output_dir) as output:
+                logging.debug("Reset result files in %s for the new attempt", self.output_dir)
                 try:
                     gateway = self._connect(self.gateway_address, attempts=3)
                     client_id, = expect_message(gateway, external.MsgType.CLIENT_ID)
+                    logging.debug("Gateway assigned client ID %s", client_id)
                     handler_address = expect_message(gateway, external.MsgType.HANDLER_ADDRESS)
                     gateway.settimeout(None)
                     handler = self._connect(handler_address)
@@ -205,6 +213,7 @@ class Client:
                     self.stop()
                     if receiver is not None and receiver.ident is not None:
                         receiver.join()
+                    logging.debug("Client %s attempt cleanup finished; result receiver stopped", client_id)
 
 
 def main():
