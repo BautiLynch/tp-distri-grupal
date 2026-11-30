@@ -63,7 +63,7 @@ class Monitor:
         try:
             while not self.stopping:
                 try:
-                    message, _ = self.sock.recvfrom(65535)
+                    message, _ = self.sock.recvfrom(1024)
                 except socket.timeout:
                     continue
                 msg_type, fields = deserialize_msg(message)
