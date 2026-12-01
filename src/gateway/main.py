@@ -53,34 +53,21 @@ class Gateway:
         signal.signal(signal.SIGINT, self.handle_sigterm)
         self.next_client_id = 1
         self.recover()
+        self.wal = WriteAheadLog(Path(f"{STORAGE_PATH}/gateway_client.wal"))
 
     def recover(self):
         pending_clients = []
-        for path in Path(STORAGE_PATH).glob("gateway_client_*.wal"):
-            client_id = int(path.stem.removeprefix("gateway_client_"))
-            self.next_client_id = max(self.next_client_id, client_id + 1)
-            wal = WriteAheadLog(path)
-            eof_sent = False
-            eof_received = False
-            pending_eof = None
-            try:
-                while (record := wal.read()) is not None:
-                    status, payload = record
-                    fields = decode_fields(payload)
-                    if fields == (client_id,):
-                        continue
-                    if fields and fields[0] == "EOF_R":
-                        eof_received = True
-                        eof_sent = False
-                        pending_eof = fields[1] if len(fields) > 1 else None
-                    elif fields == ("EOF_S",):
-                        eof_sent = status == PROCESSED
-                    else:
-                        raise ValueError(f"Invalid gateway WAL record in {path}")
-            finally:
-                wal.close()
-            if not eof_sent:
-                pending_clients.append((client_id, path, pending_eof, eof_received))
+        wal = WriteAheadLog(Path(f"{STORAGE_PATH}/gateway_client.wal"))
+
+        client_id = 0
+        record = wal.read()
+        while record is not None:
+            _, client_id_bytes = record
+            client_id = int.from_bytes(client_id_bytes, byteorder='big')
+            pending_clients.append((client_id))
+            record = wal.read()
+
+        self.next_client_id = max(self.next_client_id, client_id + 1)
 
         logging.debug(
             "Gateway recovery found %s pending clients; next client ID is %s",
@@ -98,48 +85,25 @@ class Gateway:
             splitter_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
                 MOM_HOST, SPLITTER_PREFIX, [str(index) for index in range(SPLITTER_AMOUNT)], consume=False
             )
-            for client_id, path, pending_eof, eof_received in pending_clients:
+            for client_id in pending_clients:
                 if self.shutdown_requested.is_set():
                     return
-                disconnected = not eof_received
-                if pending_eof is None:
-                    message_id = uuid4().bytes
-                    pending_eof = message_protocol.internal.serialize_msg(
-                        message_protocol.internal.MsgType.END_OF_RECORDS,
-                        client_id, message_id, "gateway", message_id, not eof_received,
-                    )
-                else:
-                    message_type, fields = message_protocol.internal.deserialize_msg(pending_eof)
-                    if message_type != message_protocol.internal.MsgType.END_OF_RECORDS or fields[0] != client_id:
-                        raise ValueError(f"Invalid pending EOF in {path}")
-                    disconnected = fields[-1]
-                logging.debug(
-                    "Recovering EOF for client %s (received=%s, disconnected=%s)",
-                    client_id, eof_received, disconnected,
+
+                message_id = uuid4().bytes
+                message = message_protocol.internal.serialize_msg(
+                    message_protocol.internal.MsgType.END_OF_RECORDS,
+                    self.client_id, message_id, "gateway", message_id, True,
                 )
-                wal = WriteAheadLog(path)
-                try:
-                    publish_eof(wal, pending_eof, filter_exchange, splitter_exchange)
-                finally:
-                    wal.close()
+                publish_eof(message, filter_exchange, splitter_exchange)
                 logging.info("Recovered pending EOF for client %s", client_id)
         finally:
+            wal.delete()
             for exchange in (filter_exchange, splitter_exchange):
                 if exchange is not None:
                     try:
                         exchange.close()
                     except Exception:
                         logging.exception("Could not close a gateway recovery connection")
-
-    @staticmethod
-    def register_client(client_id):
-        wal = WriteAheadLog(f"{STORAGE_PATH}/gateway_client_{client_id}.wal")
-        try:
-            wal.save(encode_fields(client_id))
-            wal.mark_processed()
-            logging.debug("Client %s registered in gateway WAL %s", client_id, wal.path)
-        finally:
-            wal.close()
 
     def handle_sigterm(self, signum, frame):
         self.shutdown_requested.set()
@@ -198,11 +162,7 @@ class Gateway:
                                 client_id = self.next_client_id
                                 self.next_client_id += 1
                                 logging.debug("Assigned client ID %s; next available ID is %s", client_id, self.next_client_id)
-                                try:
-                                    self.register_client(client_id)
-                                except Exception:
-                                    client_socket.close()
-                                    raise
+                                self.wal.save(int.to_bytes(client_id, byteorder='big'))
                                 client_dict[client_id] = client_socket
                                 processes_pool.apply_async(
                                     Gateway.handle_client_request,
@@ -231,6 +191,7 @@ class Gateway:
         return 0
 
     def close(self):
+        self.wal.close()
         self.shutdown_requested.set()
         self.heartbeat.stop()
 

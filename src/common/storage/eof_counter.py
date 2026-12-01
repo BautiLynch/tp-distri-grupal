@@ -26,7 +26,9 @@ class EofCounter:
         cancelled = self.is_disconnected(client_id) or disconnected
         if key in received and cancelled == self.is_disconnected(client_id):
             return self.get(client_id)
-        count = self.get(client_id) + (key not in received)
+        count = self.get(client_id)
+        if key not in received:
+            count += 1
         if client_id not in self.wals:
             path = os.path.join(self.directory, f"{client_id}.wal")
             self.wals[client_id] = WriteAheadLog(path)
@@ -67,12 +69,7 @@ class EofCounter:
             while record is not None:
                 status, pending = record
                 try:
-                    fields = decode_fields(pending)
-                    if len(fields) == 2:
-                        count, key = fields
-                        disconnected = False
-                    else:
-                        count, key, disconnected = fields
+                    count, key, disconnected = decode_fields(pending)
                     valid = 0 < count <= self.expected and isinstance(disconnected, bool)
                 except (ValueError, TypeError):
                     valid = False
