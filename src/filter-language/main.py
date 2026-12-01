@@ -1,5 +1,4 @@
 import os
-import socket
 import logging
 import sys
 
@@ -13,7 +12,8 @@ from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
@@ -25,7 +25,7 @@ class FilterLanguage:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_language_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_language_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -45,9 +45,16 @@ class FilterLanguage:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+
         if self.last_received.get(producer) == key:
             ack()
             return
+        
+        if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
+        
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
             word_sent = self.words_by_client.setdefault(client_id, {})
@@ -58,13 +65,20 @@ class FilterLanguage:
                     word_sent[word] = language_sent
                     if len(language_sent) == 2:
                         self.results.send(MsgType.RESULT, client_id, message_id, (word, MsgType.RESULT), (producer_id, key), QueryId.Q3, word)
-
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, (message_id, fields[0]))
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_language_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            sender_id, disconnected = fields
+            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
+            if disconnected:
+                self.words_by_client.pop(client_id, None)
             if count == SPLITTER_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q3)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q3, disconnected)
                 self._release_client(client_id)
-
         else:
             nack()
             return
@@ -95,7 +109,7 @@ class FilterLanguage:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

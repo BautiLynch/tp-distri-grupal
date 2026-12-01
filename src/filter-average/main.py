@@ -1,6 +1,5 @@
 from datetime import datetime
 import os
-import socket
 import logging
 import sys
 
@@ -14,7 +13,8 @@ from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
@@ -29,7 +29,7 @@ class FilterAverage:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_average_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_average_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -51,12 +51,17 @@ class FilterAverage:
         self.average_by_client = {}
         self.pending_messages_by_client = {}
 
-    def _process_eof(self, client_id, message_id, message_type, sender_id, source):
-        total = self.eofs.save(client_id, (message_id, sender_id))
+    def _process_eof(self, client_id, message_id, message_type, sender_id, disconnected, source):
+        total = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.words_by_client.pop(client_id, None)
+            self.average_by_client.pop(client_id, None)
+            self.pending_messages_by_client.pop(client_id, None)
         if message_type == MsgType.BASELINE_END:
             baseline = self.baseline_eofs.save(client_id, (message_id, sender_id))
 
-        if message_type == MsgType.BASELINE_END and baseline == FILTER_YEAR_AMOUNT:
+        if not disconnected and message_type == MsgType.BASELINE_END and baseline == FILTER_YEAR_AMOUNT:
             words_by_url = self.words_by_client.get(client_id, {})
             amount_urls = len(words_by_url)
             amount_words = sum(words_by_url.values())
@@ -68,7 +73,7 @@ class FilterAverage:
                 self._process_abstract(client_id, message_id, url, amount_words, source=source)
 
         if total == FILTER_YEAR_AMOUNT + AVERAGE_AMOUNT:
-            self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), source, QueryId.Q5)
+            self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), source, QueryId.Q5, disconnected)
             self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -90,9 +95,16 @@ class FilterAverage:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+
         if self.last_received.get(producer) == key:
             ack()
             return
+        
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
+        
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
 
@@ -101,10 +113,13 @@ class FilterAverage:
                 words_by_url[url] = words_by_url.get(url, 0) + amount
             else:
                 self._process_abstract(client_id, message_id, url, amount, source=(producer_id, key))
-
         elif message_type in (MsgType.BASELINE_END, MsgType.END_OF_RECORDS):
-            self._process_eof(client_id, message_id, message_type, fields[0], source=(producer_id, key))
-
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_average_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            self._process_eof(client_id, message_id, message_type, *fields, source=(producer_id, key))
         else:
             nack()
             return
@@ -132,7 +147,7 @@ class FilterAverage:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

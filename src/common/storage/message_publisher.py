@@ -1,4 +1,6 @@
-from common.message_protocol.internal import serialize_msg
+import logging
+
+from common.message_protocol.internal import MsgType, serialize_msg
 from common.message_protocol.fields import encode_fields, decode_fields
 from common.storage.wal import WriteAheadLog, PROCESSED
 
@@ -21,6 +23,12 @@ class MessagePublisher:
         record = encode_fields(client_id, source, key)
         self.wal.save(record)
         self._publish(message, message_type, client_id, fields)
+        if message_type in (MsgType.END_OF_RECORDS, MsgType.BASELINE_END, MsgType.QUERY_END, MsgType.PARTIAL_TOP):
+            logging.debug(
+                "Published %s for client %s (message=%s, disconnected=%s, WAL=%s)",
+                MsgType(message_type).name, client_id, message_id.hex(),
+                False if message_type == MsgType.PARTIAL_TOP else fields[-1], self.wal.path,
+            )
         self.last[1].add(key)
 
     def recover(self):

@@ -1,5 +1,4 @@
 import os
-import socket
 import logging
 import sys
 
@@ -13,7 +12,8 @@ from common.message_protocol.internal import deserialize_msg, MsgType
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 AVERAGE_EXCHANGE = os.environ["AVERAGE_EXCHANGE"]
@@ -29,7 +29,7 @@ class FilterYear:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_year_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_year_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -62,9 +62,16 @@ class FilterYear:
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, key, *fields = fields
         producer = (client_id, producer_id)
+
         if self.last_received.get(producer) == key:
             ack()
             return
+        
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer] = key
+            ack()
+            return
+        
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
             
@@ -74,18 +81,24 @@ class FilterYear:
             # Los posteriores se acumulan por URL en un unico Average.
             else:
                 self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), *fields)
-
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, (message_id, fields[0]))
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_year_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            sender_id, disconnected = fields
+            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
 
             if count == SPLITTER_AMOUNT:
-                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, (message_id, MsgType.BASELINE_END), (producer_id, key), f"filter_year_{ID}")
-                self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), f"filter_year_{ID}")
+                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, (message_id, MsgType.BASELINE_END), (producer_id, key), f"filter_year_{ID}", disconnected)
+                self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), f"filter_year_{ID}", disconnected)
                 self.eofs.clear(client_id)
-
         else:
             nack()
             return
+        
         self.last_received[producer] = key
         ack()
 
@@ -110,7 +123,7 @@ class FilterYear:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

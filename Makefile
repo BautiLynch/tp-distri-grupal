@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
 REFERENCIA ?= test/referencia.json
-export LOG_LEVEL
+export LOG_LEVEL ?= INFO
 
 # Configuracion del chaos monkey (make chaos). Se pueden pisar al invocar:
 # make chaos CHAOS_INTERVAL=5 CHAOS_TARGETS=splitter,aggregation
@@ -26,7 +26,7 @@ setup:
 	mv "$$workdir/referencia.json" "$(REFERENCIA)"
 
 up:
-	docker compose --progress quiet up --build --quiet-build --menu=false --remove-orphans --detach 2>&1 | tee ejecucion.log
+	docker compose --progress quiet up --build --quiet-build --menu=false --remove-orphans --detach 2>&1
 
 logs:
 	docker compose logs --follow

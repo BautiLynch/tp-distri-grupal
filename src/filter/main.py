@@ -1,6 +1,5 @@
 import os
 import logging
-import socket
 import sys
 
 from datetime import datetime
@@ -13,7 +12,8 @@ from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE_1 = os.environ["OUTPUT_EXCHANGE_1"]
@@ -29,7 +29,7 @@ class FilterYearPlus:
     def __init__(self):
 
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_{ID}", HEARTBEAT_INTERVAL
         )
 
         self.shutdown = GracefulShutdown()
@@ -62,9 +62,11 @@ class FilterYearPlus:
             message_type, fields = deserialize_msg(message)
             client_id, message_id, producer_id, key, *fields = fields
             producer = (client_id, producer_id)
+
             if self.last_received.get(producer) == key:
                 ack()
                 return
+            
             if message_type == MsgType.FILTER_ARTICLE:
                 name, url, language, date_modified, image_url, sections = fields
 
@@ -74,10 +76,15 @@ class FilterYearPlus:
 
                     if self.sections.intersection(section.lower() for section in sections):
                         self.images.send(MsgType.GET_IMAGE, client_id, message_id, (message_id, MsgType.GET_IMAGE), (producer_id, key), url, name, image_url)
-
             elif message_type == MsgType.END_OF_RECORDS:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q1)
-                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), (producer_id, key), f"filter_{ID}")
+                logging.debug(
+                    "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                    f"filter_{ID}", MsgType(message_type).name, client_id, producer_id,
+                    message_id.hex(), fields[-1],
+                )
+                disconnected, = fields
+                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q1, disconnected)
+                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), (producer_id, key), f"filter_{ID}", disconnected)
         except Exception:
             logging.exception("Error processing message")
             nack()
@@ -107,7 +114,7 @@ class FilterYearPlus:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

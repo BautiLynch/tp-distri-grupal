@@ -1,3 +1,5 @@
+"""END_OF_RECORDS, BASELINE_END y QUERY_END terminan con desconectado: bool."""
+
 from enum import IntEnum, auto
 
 from .fields import UINT32_SIZE, decode_fields, encode_fields
@@ -15,7 +17,6 @@ class MsgType(IntEnum):
     BASELINE_END = auto()
     WORD_BATCH = auto()
     HEARTBEAT = auto()
-    GOSSIP = auto()
     ELECTION = auto()
     ELECTION_OK = auto()
     COORDINATOR = auto()
