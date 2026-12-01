@@ -63,9 +63,8 @@ class ClientHandler:
     def handle_result(self, message, ack, nack):
         try:
             message_type, fields = deserialize_msg(message)
-            client_id, message_id, producer_id, key, *body = fields
-            producer = (client_id, producer_id)
-            if self.last_received.get(producer) == key:
+            client_id, message_id, producer_id, *body = fields
+            if self.last_received.get(producer_id) == message_id:
                 ack()
                 return
             if message_type == InternalMsgType.QUERY_END:
@@ -97,7 +96,7 @@ class ClientHandler:
         except Exception:
             nack()
             raise
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
         if self.finished:
             self.input_exchange.stop_consuming()
@@ -126,5 +125,3 @@ class ClientHandler:
         self.shutdown_socket()
         self.client_socket.close()
         logging.debug("Client %s handler resources closed", self.client_id)
-
-

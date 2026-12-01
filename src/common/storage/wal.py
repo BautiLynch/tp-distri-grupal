@@ -8,11 +8,10 @@ PROCESSED = b"\x01"
 
 class WriteAheadLog:
     def __init__(self, path):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT)
         self.file = os.fdopen(fd, "r+b")
-        self.path = path
         self.position = 0
 
     def _sync(self):
@@ -25,16 +24,6 @@ class WriteAheadLog:
         if self.file.write(record) != len(record):
             raise OSError("Incomplete WAL write")
         self._sync()
-
-    def load(self):
-        self.file.seek(0)
-        last = None
-        record = self.read()
-        while record is not None:
-            status, message = record
-            last = message if status == PENDING else None
-            record = self.read()
-        return last
 
     def read(self):
         position = self.file.tell()

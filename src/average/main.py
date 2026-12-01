@@ -8,6 +8,7 @@ from common.heartbeat import HeartbeatSender
 from common.shutdown import GracefulShutdown
 from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
+from common.storage.state_log import StateLog
 from common.message_protocol.internal import deserialize_msg, MsgType
 
 ID = os.environ["ID"]
@@ -33,6 +34,7 @@ class Average:
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
+        self.state = StateLog(f"{STORAGE_PATH}/average_{ID}_state")
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, INPUT_EXCHANGE, [ID], consume=True, queue_name=f"average_{ID}"
         )
@@ -42,9 +44,8 @@ class Average:
 
         self.urls_by_client = {}
         self.eofs = EofCounter(f"{STORAGE_PATH}/average_{ID}_eofs", FILTER_YEAR_AMOUNT)
-        self.storage = storage.Storage(STORAGE_PATH)
         self.results = MessagePublisher(
-            self.output_exchange, f"{STORAGE_PATH}/average_{ID}.wal",
+            self.output_exchange, f"{STORAGE_PATH}/average_{ID}_publisher", f"average_{ID}",
             get_routing_key=self._routing_key,
         )
 
@@ -53,8 +54,8 @@ class Average:
             return hashing.get_hash_key(f"{client_id}_{fields[0]}", FILTER_AVERAGE_AMOUNT)
         return None
 
-    def _process_eof(self, client_id, message_id, sender_id, disconnected, source):
-        count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+    def _process_eof(self, client_id, message_id, producer_id, disconnected):
+        count = self.eofs.save(client_id, producer_id, disconnected)
         disconnected = self.eofs.is_disconnected(client_id)
         if disconnected:
             self.urls_by_client.pop(client_id, None)
@@ -63,51 +64,72 @@ class Average:
 
         date = datetime(YEAR, 1, 1)
         formatted_date = date.isoformat()
-        
+
         for url, amount in self.urls_by_client.get(client_id, {}).items():
-            self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, (url, MsgType.WORD_YEAR_AMOUNT), source, url, formatted_date, amount)
-        
-        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, (message_id, MsgType.END_OF_RECORDS), source, f"average_{ID}", disconnected)
+            self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, "url:" + url, url, formatted_date, amount)
+
+        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, "end", disconnected)
         self._release_client(client_id)
 
     def _release_client(self, client_id):
         self.eofs.clear(client_id)
+        self.state.clear(client_id)
         self.urls_by_client.pop(client_id, None)
+        self.results.clear(client_id)
+
+    def _add_amount(self, client_id, url, amount):
+        urls = self.urls_by_client.setdefault(client_id, {})
+        urls[url] = urls.get(url, 0) + amount
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
+        client_id, message_id, producer_id, *fields = fields
+        last = self.last_received.get(producer_id)
+        if ((last is not None and last[1] == message_id)
+                or (self.results.last is not None
+                    and self.results.last[0] == message_id
+                    and "end" in self.results.last[1])):
+            ack()
+            return
 
-        if self.last_received.get(producer) == key:
-            ack()
-            return
-        
         if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
-            self.last_received[producer] = key
+            self.last_received[producer_id] = (self.state.sequence, message_id)
             ack()
             return
-        
+
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
-            urls = self.urls_by_client.setdefault(client_id, {})
-            urls[url] = urls.get(url, 0) + amount
+            self.state.save(client_id, message)
+            self._add_amount(client_id, url, amount)
+
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
                 "%s received %s for client %s from %s (message=%s, disconnected=%s)",
                 f"average_{ID}", MsgType(message_type).name, client_id, producer_id,
                 message_id.hex(), fields[-1],
             )
-            self._process_eof(client_id, message_id, *fields, source=(producer_id, key))
+            self._process_eof(client_id, message_id, producer_id, *fields)
         else:
             nack()
             return
-        self.last_received[producer] = key
+        if message_type == MsgType.WORD_YEAR_AMOUNT:
+            self.state.mark_processed(client_id)
+        self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
+
+    def _recover_state(self, sequence, record):
+        _, fields = deserialize_msg(record)
+        client_id, message_id, producer_id, url, date_modified, amount = fields
+        if self.eofs.is_disconnected(client_id):
+            return
+        self._add_amount(client_id, url, amount)
+        last = self.last_received.get(producer_id)
+        if last is None or sequence > last[0]:
+            self.last_received[producer_id] = (sequence, message_id)
 
     def close(self):
         self.heartbeat.stop()
-        for mom in [self.input_exchange, self.output_exchange, self.results, self.eofs]:
+        for mom in [self.input_exchange, self.output_exchange, self.results, self.eofs, self.state]:
             try:
                 mom.close()
             except Exception as e:
@@ -116,7 +138,10 @@ class Average:
     def start(self):
         try:
             self.eofs.recover()
-            self.results.recover()
+            client_id = self.results.recover()
+            self.state.recover(self._recover_state)
+            if self.results.last is not None and "end" in self.results.last[1]:
+                self._release_client(client_id)
             self.heartbeat.start()
         except Exception:
             self.close()

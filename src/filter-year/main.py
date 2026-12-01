@@ -36,7 +36,7 @@ class FilterYear:
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, INPUT_EXCHANGE, [f"urls_{ID}"], consume=True, queue_name=f"filter_year_{ID}"
         )
-        self.output_exchange_average = middleware.MessageMiddlewareExchangeRabbitMQ( 
+        self.output_exchange_average = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, AVERAGE_EXCHANGE, [f"{index}" for index in range(AVERAGE_AMOUNT)], consume=False
         )
         self.output_exchange_filter_average = middleware.MessageMiddlewareExchangeRabbitMQ(
@@ -44,11 +44,11 @@ class FilterYear:
         )
 
         self.averages = MessagePublisher(
-            self.output_exchange_average, f"{STORAGE_PATH}/filter_year_{ID}_average.wal",
+            self.output_exchange_average, f"{STORAGE_PATH}/filter_year_{ID}_average_publisher", f"filter_year_{ID}",
             get_routing_key=self._average_routing_key,
         )
         self.baselines = MessagePublisher(
-            self.output_exchange_filter_average, f"{STORAGE_PATH}/filter_year_{ID}_baseline.wal",
+            self.output_exchange_filter_average, f"{STORAGE_PATH}/filter_year_{ID}_baseline_publisher", f"filter_year_{ID}",
             get_routing_key=lambda message_type, client_id, fields: None,
         )
         self.eofs = EofCounter(f"{STORAGE_PATH}/filter_year_{ID}_eofs", SPLITTER_AMOUNT)
@@ -60,47 +60,55 @@ class FilterYear:
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
+        client_id, message_id, producer_id, *fields = fields
+        if (self.last_received.get(producer_id) == message_id
+                or (self.baselines.last is not None and self.averages.last is not None
+                    and self.baselines.last[0] == message_id == self.averages.last[0]
+                    and "end" in self.baselines.last[1]
+                    and "end" in self.averages.last[1])):
+            ack()
+            return
 
-        if self.last_received.get(producer) == key:
-            ack()
-            return
-        
         if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
-            self.last_received[producer] = key
+            self.last_received[producer_id] = message_id
             ack()
             return
-        
+
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
-            
+
             # Los articulos hasta YEAR alimentan el promedio en todos los filtros.
             if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
-                self.baselines.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), *fields)
+                self.baselines.send(message_type, client_id, message_id, "", *fields)
             # Los posteriores se acumulan por URL en un unico Average.
             else:
-                self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), *fields)
+                self.averages.send(message_type, client_id, message_id, "", *fields)
+
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
                 "%s received %s for client %s from %s (message=%s, disconnected=%s)",
                 f"filter_year_{ID}", MsgType(message_type).name, client_id, producer_id,
                 message_id.hex(), fields[-1],
             )
-            sender_id, disconnected = fields
-            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected, = fields
+            count = self.eofs.save(client_id, producer_id, disconnected)
             disconnected = self.eofs.is_disconnected(client_id)
 
             if count == SPLITTER_AMOUNT:
-                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, (message_id, MsgType.BASELINE_END), (producer_id, key), f"filter_year_{ID}", disconnected)
-                self.averages.send(message_type, client_id, message_id, (message_id, message_type), (producer_id, key), f"filter_year_{ID}", disconnected)
-                self.eofs.clear(client_id)
+                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, "end", disconnected)
+                self.averages.send(message_type, client_id, message_id, "end", disconnected)
+                self._release_client(client_id)
+
         else:
             nack()
             return
-        
-        self.last_received[producer] = key
+        self.last_received[producer_id] = message_id
         ack()
+
+    def _release_client(self, client_id):
+        self.eofs.clear(client_id)
+        self.baselines.clear(client_id)
+        self.averages.clear(client_id)
 
     def close(self):
         self.heartbeat.stop()
@@ -113,8 +121,14 @@ class FilterYear:
     def start(self):
         try:
             self.eofs.recover()
-            self.baselines.recover()
-            self.averages.recover()
+            baseline_client = self.baselines.recover()
+            average_client = self.averages.recover()
+            if (self.baselines.last is not None and self.averages.last is not None
+                    and baseline_client == average_client
+                    and self.baselines.last[0] == self.averages.last[0]
+                    and "end" in self.baselines.last[1]
+                    and "end" in self.averages.last[1]):
+                self._release_client(baseline_client)
             self.heartbeat.start()
         except Exception:
             self.close()

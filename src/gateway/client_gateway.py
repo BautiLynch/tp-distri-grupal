@@ -101,14 +101,14 @@ class ClientGateway:
         message_id = uuid4().bytes
         filtered = message_protocol.internal.serialize_msg(
             message_protocol.internal.MsgType.FILTER_ARTICLE,
-            self.client_id, message_id, "gateway", message_id, *filtered_article,
+            self.client_id, message_id, "gateway", *filtered_article,
         )
         self.filter_exchange.send_to(filtered, str(self.article_index % FILTER_AMOUNT))
         if splitter_article is not None:
             message_id = uuid4().bytes
             split = message_protocol.internal.serialize_msg(
                 message_protocol.internal.MsgType.SPLITTER_ARTICLE,
-                self.client_id, message_id, "gateway", message_id, *splitter_article,
+                self.client_id, message_id, "gateway", *splitter_article,
             )
             self.splitter_exchange.send_to(split, str(self.article_index % SPLITTER_AMOUNT))
         self.article_index += 1
@@ -117,7 +117,7 @@ class ClientGateway:
         message_id = uuid4().bytes
         message = message_protocol.internal.serialize_msg(
             message_protocol.internal.MsgType.END_OF_RECORDS,
-            self.client_id, message_id, "gateway", message_id, disconnected,
+            self.client_id, message_id, "gateway", disconnected,
         )
         publish_eof(message, self.filter_exchange, self.splitter_exchange)
         with self.wal_lock:
@@ -137,5 +137,3 @@ class ClientGateway:
             logging.debug("Client already disconnected: %s", error)
         self.client_socket.close()
         logging.debug("Client %s gateway resources closed after %s articles", self.client_id, self.article_index)
-
-

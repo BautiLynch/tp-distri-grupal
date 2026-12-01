@@ -590,7 +590,13 @@ services:
       AGGREGATION_AMOUNT: "3"
       INPUT_QUEUE: join_queue
       OUTPUT_EXCHANGE: results
+      PYTHONUNBUFFERED: "1"
+      STORAGE_PATH: /storage
       TOP_SIZE: "20"
+    volumes:
+      - source: join_storage
+        target: /storage
+        type: volume
   monitor_0:
     container_name: monitor_0
     networks:
@@ -735,6 +741,7 @@ services:
       STOPWORDS_PATH: /stopwords
 volumes:
   gateway_storage: null
+  join_storage: null
   aggregation_storage_0: null
   aggregation_storage_0_2: null
   aggregation_storage_1: null

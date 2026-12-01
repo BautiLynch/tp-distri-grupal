@@ -106,7 +106,7 @@ class Gateway:
                 message_id = uuid4().bytes
                 message = message_protocol.internal.serialize_msg(
                     message_protocol.internal.MsgType.END_OF_RECORDS,
-                    client_id, message_id, "gateway", message_id, True,
+                    client_id, message_id, "gateway", True,
                 )
                 publish_eof(message, filter_exchange, splitter_exchange)
                 with self.wal_lock:

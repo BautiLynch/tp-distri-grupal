@@ -21,22 +21,22 @@ class EofCounter:
     def is_disconnected(self, client_id):
         return client_id in self.disconnected
 
-    def save(self, client_id, key, disconnected=False):
+    def save(self, client_id, producer_id, disconnected=False):
         received = self.received.setdefault(client_id, set())
         cancelled = self.is_disconnected(client_id) or disconnected
-        if key in received and cancelled == self.is_disconnected(client_id):
+        if producer_id in received and cancelled == self.is_disconnected(client_id):
             return self.get(client_id)
         count = self.get(client_id)
-        if key not in received:
+        if producer_id not in received:
             count += 1
         if client_id not in self.wals:
             path = os.path.join(self.directory, f"{client_id}.wal")
             self.wals[client_id] = WriteAheadLog(path)
-        self.wals[client_id].save(encode_fields(count, key, cancelled))
+        self.wals[client_id].save(encode_fields(count, producer_id, cancelled))
         self.counts[client_id] = count
         if cancelled:
             self.disconnected.add(client_id)
-        received.add(key)
+        received.add(producer_id)
         logging.debug(
             "Received EOF for client %s (%s/%s, disconnected=%s)",
             client_id, count, self.expected, cancelled,
@@ -69,7 +69,7 @@ class EofCounter:
             while record is not None:
                 status, pending = record
                 try:
-                    count, key, disconnected = decode_fields(pending)
+                    count, producer_id, disconnected = decode_fields(pending)
                     valid = 0 < count <= self.expected and isinstance(disconnected, bool)
                 except (ValueError, TypeError):
                     valid = False
@@ -81,7 +81,7 @@ class EofCounter:
                     self.disconnected.discard(client_id)
                     break
                 self.counts[client_id] = count
-                self.received.setdefault(client_id, set()).add(key)
+                self.received.setdefault(client_id, set()).add(producer_id)
                 if disconnected:
                     self.disconnected.add(client_id)
                 record = wal.read()

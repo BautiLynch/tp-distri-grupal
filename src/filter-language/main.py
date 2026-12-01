@@ -7,6 +7,7 @@ from common.heartbeat import HeartbeatSender
 from common.shutdown import GracefulShutdown
 from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
+from common.storage.state_log import StateLog
 from common.message_protocol.internal import deserialize_msg, MsgType
 from common.message_protocol.queries import QueryId
 
@@ -29,69 +30,90 @@ class FilterLanguage:
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
+        self.state = StateLog(f"{STORAGE_PATH}/filter_language_{ID}_state")
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, INPUT_EXCHANGE, [f"words_{ID}"], consume=True, queue_name=f"filter_language_{ID}"
         )
-        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ( 
+        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, OUTPUT_EXCHANGE, [], consume=False
         )
 
         self.eofs = EofCounter(f"{STORAGE_PATH}/filter_language_{ID}_eofs", SPLITTER_AMOUNT)
 
         self.words_by_client = {}
-        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_language_{ID}.wal")
+        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_language_{ID}_publisher", f"filter_language_{ID}")
+
+    def _process_word(self, client_id, language, word):
+        word_sent = self.words_by_client.setdefault(client_id, {})
+        language_sent = word_sent.setdefault(word, set())
+        if language in language_sent:
+            return False
+        language_sent.add(language)
+        return len(language_sent) == 2
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, key, *fields = fields
-        producer = (client_id, producer_id)
+        client_id, message_id, producer_id, *fields = fields
+        last = self.last_received.get(producer_id)
+        if ((last is not None and last[1] == message_id)
+                or (self.results.last is not None
+                    and self.results.last[0] == message_id
+                    and "end" in self.results.last[1])):
+            ack()
+            return
 
-        if self.last_received.get(producer) == key:
-            ack()
-            return
-        
         if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
-            self.last_received[producer] = key
+            self.last_received[producer_id] = (self.state.sequence, message_id)
             ack()
             return
-        
+
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
-            word_sent = self.words_by_client.setdefault(client_id, {})
+            self.state.save(client_id, message)
             for word in words:
-                language_sent = word_sent.get(word, set())
-                if language not in language_sent:
-                    language_sent.add(language)
-                    word_sent[word] = language_sent
-                    if len(language_sent) == 2:
-                        self.results.send(MsgType.RESULT, client_id, message_id, (word, MsgType.RESULT), (producer_id, key), QueryId.Q3, word)
+                if self._process_word(client_id, language, word):
+                    self.results.send(MsgType.RESULT, client_id, message_id, "word:" + word, QueryId.Q3, word)
+
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
                 "%s received %s for client %s from %s (message=%s, disconnected=%s)",
                 f"filter_language_{ID}", MsgType(message_type).name, client_id, producer_id,
                 message_id.hex(), fields[-1],
             )
-            sender_id, disconnected = fields
-            count = self.eofs.save(client_id, (message_id, sender_id), disconnected)
+            disconnected, = fields
+            count = self.eofs.save(client_id, producer_id, disconnected)
             disconnected = self.eofs.is_disconnected(client_id)
-            if disconnected:
-                self.words_by_client.pop(client_id, None)
             if count == SPLITTER_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, (message_id, MsgType.QUERY_END), (producer_id, key), QueryId.Q3, disconnected)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q3, disconnected)
                 self._release_client(client_id)
         else:
             nack()
             return
-        self.last_received[producer] = key
+        if message_type == MsgType.WORD_BATCH:
+            self.state.mark_processed(client_id)
+        self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
 
     def _release_client(self, client_id):
         self.eofs.clear(client_id)
+        self.state.clear(client_id)
         self.words_by_client.pop(client_id, None)
+        self.results.clear(client_id)
+
+    def _recover_state(self, sequence, record):
+        _, fields = deserialize_msg(record)
+        client_id, message_id, producer_id, language, words = fields
+        if self.eofs.is_disconnected(client_id):
+            return
+        for word in words:
+            self._process_word(client_id, language, word)
+        last = self.last_received.get(producer_id)
+        if last is None or sequence > last[0]:
+            self.last_received[producer_id] = (sequence, message_id)
 
     def close(self):
         self.heartbeat.stop()
-        for mom in [self.input_exchange, self.output_exchange, self.results, self.eofs]:
+        for mom in [self.input_exchange, self.output_exchange, self.results, self.eofs, self.state]:
             try:
                 mom.close()
             except Exception as e:
@@ -100,7 +122,10 @@ class FilterLanguage:
     def start(self):
         try:
             self.eofs.recover()
-            self.results.recover()
+            client_id = self.results.recover()
+            self.state.recover(self._recover_state)
+            if self.results.last is not None and "end" in self.results.last[1]:
+                self._release_client(client_id)
             self.heartbeat.start()
         except Exception:
             self.close()
