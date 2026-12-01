@@ -1,6 +1,5 @@
 import os
 import logging
-import socket
 import sys
 
 from datetime import datetime
@@ -13,7 +12,8 @@ from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE_1 = os.environ["OUTPUT_EXCHANGE_1"]
@@ -29,7 +29,7 @@ class FilterYearPlus:
     def __init__(self):
 
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_{ID}", HEARTBEAT_INTERVAL
         )
 
         self.shutdown = GracefulShutdown()
@@ -37,7 +37,7 @@ class FilterYearPlus:
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, INPUT_EXCHANGE, [ID], consume=True, queue_name=f"filter_{ID}"
         )
-        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ( 
+        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, OUTPUT_EXCHANGE_1, [], consume=False
         )
         self.output_exchange_image = middleware.MessageMiddlewareExchangeRabbitMQ(
@@ -64,6 +64,7 @@ class FilterYearPlus:
             if self.last_received.get(producer_id) == message_id:
                 ack()
                 return
+
             if message_type == MsgType.FILTER_ARTICLE:
                 name, url, language, date_modified, image_url, sections = fields
 
@@ -75,8 +76,14 @@ class FilterYearPlus:
                         self.images.send(MsgType.GET_IMAGE, client_id, message_id, "", url, name, image_url)
 
             elif message_type == MsgType.END_OF_RECORDS:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q1)
-                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, "end")
+                logging.debug(
+                    "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                    f"filter_{ID}", MsgType(message_type).name, client_id, producer_id,
+                    message_id.hex(), fields[-1],
+                )
+                disconnected, = fields
+                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q1, disconnected)
+                self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, "end", disconnected)
                 self._release_client(client_id)
         except Exception:
             logging.exception("Error processing message")
@@ -111,7 +118,7 @@ class FilterYearPlus:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

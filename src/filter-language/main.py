@@ -1,5 +1,4 @@
 import os
-import socket
 import logging
 import sys
 
@@ -14,7 +13,8 @@ from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
@@ -26,7 +26,7 @@ class FilterLanguage:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_language_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_language_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -34,7 +34,7 @@ class FilterLanguage:
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, INPUT_EXCHANGE, [f"words_{ID}"], consume=True, queue_name=f"filter_language_{ID}"
         )
-        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ( 
+        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, OUTPUT_EXCHANGE, [], consume=False
         )
 
@@ -61,6 +61,12 @@ class FilterLanguage:
                     and "end" in self.results.last[1])):
             ack()
             return
+
+        if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
+            self.last_received[producer_id] = (self.state.sequence, message_id)
+            ack()
+            return
+
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
             self.state.save(client_id, message)
@@ -69,11 +75,17 @@ class FilterLanguage:
                     self.results.send(MsgType.RESULT, client_id, message_id, "word:" + word, QueryId.Q3, word)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, producer_id)
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_language_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            disconnected, = fields
+            count = self.eofs.save(client_id, producer_id, disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
             if count == SPLITTER_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q3)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q3, disconnected)
                 self._release_client(client_id)
-
         else:
             nack()
             return
@@ -91,6 +103,8 @@ class FilterLanguage:
     def _recover_state(self, sequence, record):
         _, fields = deserialize_msg(record)
         client_id, message_id, producer_id, language, words = fields
+        if self.eofs.is_disconnected(client_id):
+            return
         for word in words:
             self._process_word(client_id, language, word)
         last = self.last_received.get(producer_id)
@@ -120,7 +134,7 @@ class FilterLanguage:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

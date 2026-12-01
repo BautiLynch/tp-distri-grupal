@@ -1,5 +1,4 @@
 import os
-import socket
 import logging
 import sys
 import time
@@ -16,7 +15,8 @@ from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
@@ -31,7 +31,7 @@ IMAGE_RATE_LIMIT_DELAY = 60
 class ImageGetter:
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"image_getter_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"image_getter_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -63,6 +63,12 @@ class ImageGetter:
                     and "end" in self.results.last[1])):
             ack()
             return
+
+        if message_type == MsgType.GET_IMAGE and self.eofs.is_disconnected(client_id):
+            self.last_received[producer_id] = message_id
+            ack()
+            return
+
         if message_type == MsgType.GET_IMAGE:
             url, name, image_url = fields
             try:
@@ -90,9 +96,16 @@ class ImageGetter:
             self.results.send(MsgType.RESULT, client_id, message_id, "", QueryId.Q2, name, url, image)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, producer_id)
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"image_getter_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            disconnected, = fields
+            count = self.eofs.save(client_id, producer_id, disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
             if count == FILTER_YEAR_PLUS_AMOUNT:
-                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q2)
+                self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q2, disconnected)
                 self._release_client(client_id)
 
         else:

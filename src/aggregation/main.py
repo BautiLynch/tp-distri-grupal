@@ -1,6 +1,5 @@
 import heapq
 import os
-import socket
 import logging
 import sys
 
@@ -14,7 +13,8 @@ from common.message_protocol.internal import deserialize_msg, MsgType
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_QUEUE = os.environ["OUTPUT_QUEUE"]
@@ -26,7 +26,7 @@ class AggregationFilter:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"aggregation_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"aggregation_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -44,18 +44,21 @@ class AggregationFilter:
             get_routing_key=lambda message_type, client_id, fields: None,
         )
 
-    def _process_eof(self, client_id, message_id, producer_id):
-        # for key in self.storage.load_key(client_id):
-        #    top_words[key.key] = top_words.get(key.key, 0) + key.amount
-
-        count = self.eofs.save(client_id, producer_id)
+    def _process_eof(self, client_id, message_id, producer_id, disconnected):
+        count = self.eofs.save(client_id, producer_id, disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.words_by_client.pop(client_id, None)
         if count == SPLITTER_AMOUNT:
-            top_parcial = heapq.nlargest(
-                TOP_SIZE,
-                self.words_by_client.get(client_id, {}).items(),
-                key=lambda item: item[1],
-            )
-            self.results.send(MsgType.PARTIAL_TOP, client_id, message_id, "end", top_parcial)
+            if disconnected:
+                self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, "end", True)
+            else:
+                top_parcial = heapq.nlargest(
+                    TOP_SIZE,
+                    self.words_by_client.get(client_id, {}).items(),
+                    key=lambda item: item[1],
+                )
+                self.results.send(MsgType.PARTIAL_TOP, client_id, message_id, "end", top_parcial)
             self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -80,13 +83,24 @@ class AggregationFilter:
                     and "end" in self.results.last[1])):
             ack()
             return
+
+        if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
+            self.last_received[producer_id] = (self.state.sequence, message_id)
+            ack()
+            return
+
         if message_type == MsgType.WORD_BATCH:
             language, words = fields
             self.state.save(client_id, message)
             self._process_words(client_id, words)
-            
+
         elif message_type == MsgType.END_OF_RECORDS:
-            self._process_eof(client_id, message_id, producer_id)
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"aggregation_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            self._process_eof(client_id, message_id, producer_id, *fields)
         else:
             nack()
             return
@@ -98,6 +112,8 @@ class AggregationFilter:
     def _recover_state(self, sequence, record):
         _, fields = deserialize_msg(record)
         client_id, message_id, producer_id, language, words = fields
+        if self.eofs.is_disconnected(client_id):
+            return
         self._process_words(client_id, words)
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
@@ -126,7 +142,7 @@ class AggregationFilter:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

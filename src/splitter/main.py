@@ -1,5 +1,4 @@
 import os
-import socket
 import logging
 import sys
 
@@ -11,7 +10,8 @@ from common.message_protocol.internal import MsgType, deserialize_msg
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
@@ -27,7 +27,7 @@ if not (AGGREGATION_AMOUNT == FILTER_LANGUAGE_AMOUNT >= 1) or FILTER_YEAR_AMOUNT
 class Splitter:
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"splitter_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"splitter_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -95,16 +95,23 @@ class Splitter:
             if self.last_received.get(producer_id) == message_id:
                 ack()
                 return
+
             if message_type == MsgType.SPLITTER_ARTICLE:
                 self._split_and_send(client_id, message_id, fields)
 
             elif message_type == MsgType.END_OF_RECORDS:
-                self.publisher.send(message_type, client_id, message_id, "end")
+                logging.debug(
+                    "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                    f"splitter_{ID}", MsgType(message_type).name, client_id, producer_id,
+                    message_id.hex(), fields[-1],
+                )
+                disconnected, = fields
+                self.publisher.send(message_type, client_id, message_id, "end", disconnected)
                 self._release_client(client_id)
 
             else:
                 raise ValueError(f"Unexpected splitter message type: {message_type}")
-            
+
         except Exception:
             logging.exception("Could not process splitter input")
             nack()
@@ -134,7 +141,7 @@ class Splitter:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

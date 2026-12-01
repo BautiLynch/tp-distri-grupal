@@ -1,6 +1,5 @@
 from datetime import datetime
 import os
-import socket
 import logging
 import sys
 
@@ -16,7 +15,8 @@ from common.message_protocol.queries import QueryId
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
@@ -31,7 +31,7 @@ class FilterAverage:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_average_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_average_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -39,7 +39,7 @@ class FilterAverage:
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, INPUT_EXCHANGE, [ID], consume=True, queue_name=f"filter_average_{ID}"
         )
-        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ( 
+        self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, OUTPUT_EXCHANGE, [], consume=False
         )
 
@@ -64,12 +64,17 @@ class FilterAverage:
         amount_words = sum(words_by_url.values())
         self.average_by_client[client_id] = amount_words / amount_urls if amount_urls > 0 else 0
 
-    def _process_eof(self, client_id, message_id, message_type, producer_id):
-        total = self.eofs.save(client_id, producer_id)
+    def _process_eof(self, client_id, message_id, message_type, producer_id, disconnected):
+        total = self.eofs.save(client_id, producer_id, disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.words_by_client.pop(client_id, None)
+            self.average_by_client.pop(client_id, None)
+            self.pending_messages_by_client.pop(client_id, None)
         if message_type == MsgType.BASELINE_END:
-            baseline = self.baseline_eofs.save(client_id, producer_id)
+            baseline = self.baseline_eofs.save(client_id, producer_id, disconnected)
 
-        if message_type == MsgType.BASELINE_END and baseline == FILTER_YEAR_AMOUNT:
+        if not disconnected and message_type == MsgType.BASELINE_END and baseline == FILTER_YEAR_AMOUNT:
             self._calculate_average(client_id)
 
             logging.info(f"Average for client {client_id} calculated: {self.average_by_client[client_id]}")
@@ -78,7 +83,7 @@ class FilterAverage:
                 self._process_abstract(client_id, message_id, url, amount_words)
 
         if total == FILTER_YEAR_AMOUNT + AVERAGE_AMOUNT:
-            self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q5)
+            self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q5, disconnected)
             self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -94,7 +99,7 @@ class FilterAverage:
         if self.average_by_client.get(client_id) is None:
             self.pending_messages_by_client.setdefault(client_id, []).append((url, amount_words))
             return
-        
+
         if amount_words > self.average_by_client[client_id]:
             self.results.send(MsgType.RESULT, client_id, message_id, "url:" + url, QueryId.Q5, url, amount_words)
 
@@ -108,6 +113,12 @@ class FilterAverage:
                     and "end" in self.results.last[1])):
             ack()
             return
+
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer_id] = (self.state.sequence, message_id)
+            ack()
+            return
+
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
             average_ready = int(client_id in self.average_by_client)
@@ -120,7 +131,12 @@ class FilterAverage:
                 self._process_abstract(client_id, message_id, url, amount)
 
         elif message_type in (MsgType.BASELINE_END, MsgType.END_OF_RECORDS):
-            self._process_eof(client_id, message_id, message_type, producer_id)
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_average_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            self._process_eof(client_id, message_id, message_type, producer_id, *fields)
 
         else:
             nack()
@@ -134,6 +150,8 @@ class FilterAverage:
         message, average_ready = decode_fields(record)
         _, fields = deserialize_msg(message)
         client_id, message_id, producer_id, url, date_modified, amount = fields
+        if self.eofs.is_disconnected(client_id):
+            return
         if average_ready and client_id not in self.average_by_client:
             self._calculate_average(client_id)
         if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
@@ -161,7 +179,8 @@ class FilterAverage:
             if self.results.last is not None and "end" in self.results.last[1]:
                 self._release_client(client_id)
             for client_id, count in self.baseline_eofs.counts.items():
-                if count == FILTER_YEAR_AMOUNT and client_id not in self.average_by_client:
+                if (count == FILTER_YEAR_AMOUNT and client_id not in self.average_by_client
+                        and not self.eofs.is_disconnected(client_id)):
                     self._calculate_average(client_id)
             self.heartbeat.start()
         except Exception:
@@ -171,7 +190,7 @@ class FilterAverage:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

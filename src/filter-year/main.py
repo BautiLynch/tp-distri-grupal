@@ -1,5 +1,4 @@
 import os
-import socket
 import logging
 import sys
 
@@ -13,7 +12,8 @@ from common.message_protocol.internal import deserialize_msg, MsgType
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 AVERAGE_EXCHANGE = os.environ["AVERAGE_EXCHANGE"]
@@ -29,14 +29,14 @@ class FilterYear:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"filter_year_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"filter_year_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, INPUT_EXCHANGE, [f"urls_{ID}"], consume=True, queue_name=f"filter_year_{ID}"
         )
-        self.output_exchange_average = middleware.MessageMiddlewareExchangeRabbitMQ( 
+        self.output_exchange_average = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, AVERAGE_EXCHANGE, [f"{index}" for index in range(AVERAGE_AMOUNT)], consume=False
         )
         self.output_exchange_filter_average = middleware.MessageMiddlewareExchangeRabbitMQ(
@@ -68,9 +68,15 @@ class FilterYear:
                     and "end" in self.averages.last[1])):
             ack()
             return
+
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer_id] = message_id
+            ack()
+            return
+
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
-            
+
             # Los articulos hasta YEAR alimentan el promedio en todos los filtros.
             if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
                 self.baselines.send(message_type, client_id, message_id, "", *fields)
@@ -79,11 +85,18 @@ class FilterYear:
                 self.averages.send(message_type, client_id, message_id, "", *fields)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            count = self.eofs.save(client_id, producer_id)
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"filter_year_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            disconnected, = fields
+            count = self.eofs.save(client_id, producer_id, disconnected)
+            disconnected = self.eofs.is_disconnected(client_id)
 
             if count == SPLITTER_AMOUNT:
-                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, "end")
-                self.averages.send(message_type, client_id, message_id, "end")
+                self.baselines.send(MsgType.BASELINE_END, client_id, message_id, "end", disconnected)
+                self.averages.send(message_type, client_id, message_id, "end", disconnected)
                 self._release_client(client_id)
 
         else:
@@ -124,7 +137,7 @@ class FilterYear:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

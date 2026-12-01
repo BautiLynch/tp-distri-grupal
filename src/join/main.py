@@ -1,5 +1,4 @@
 import os
-import socket
 import logging
 import sys
 
@@ -14,7 +13,8 @@ from common.message_protocol.internal import deserialize_msg, MsgType
 from common.message_protocol.queries import QueryId
 
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 INPUT_QUEUE = os.environ["INPUT_QUEUE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
@@ -26,7 +26,7 @@ class JoinFilter:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), "join", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, "join", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -46,28 +46,32 @@ class JoinFilter:
         new_words = []
         for word, amount in top_parcial:
             new_words.append(KeyItem(word, int(amount)))
-        
+
         top_client = self.top_by_client.get(client_id, [])
         top_client.extend(new_words)
         top_client.sort(reverse=True)
 
         self.top_by_client[client_id] = top_client[:TOP_SIZE]
 
-    def _all_tops_recieved(self, client_id, message_id, producer_id):
-        count = self.eofs.save(client_id, producer_id)
+    def _all_tops_recieved(self, client_id, message_id, producer_id, disconnected=False):
+        count = self.eofs.save(client_id, producer_id, disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.top_by_client.pop(client_id, None)
         if count < AGGREGATION_AMOUNT:
             return
-        
-        final_top = self.top_by_client.get(client_id, [])
-        final_top.sort(reverse=True)
 
-        result = [
-            (item.key, item.amount)
-            for item in final_top
-        ]
+        if not disconnected:
+            final_top = self.top_by_client.get(client_id, [])
+            final_top.sort(reverse=True)
 
-        self.results.send(MsgType.RESULT, client_id, message_id, "result", QueryId.Q4, result)
-        self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q4)
+            result = [
+                (item.key, item.amount)
+                for item in final_top
+            ]
+
+            self.results.send(MsgType.RESULT, client_id, message_id, "result", QueryId.Q4, result)
+        self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q4, disconnected)
 
     def _release_client(self, client_id):
         self.eofs.clear(client_id)
@@ -85,15 +89,28 @@ class JoinFilter:
                     and "end" in self.results.last[1])):
             ack()
             return
+
         if message_type == MsgType.PARTIAL_TOP:
             top_parcial, = fields
-            self.state.save(client_id, message)
-            self._process_data(client_id, top_parcial)
+            if not self.eofs.is_disconnected(client_id):
+                self.state.save(client_id, message)
+                self._process_data(client_id, top_parcial)
             self._all_tops_recieved(client_id, message_id, producer_id)
+        elif message_type == MsgType.END_OF_RECORDS:
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                "join", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            disconnected, = fields
+            if not disconnected:
+                raise ValueError("Join expects a partial top or a cancellation EOF")
+            self._all_tops_recieved(client_id, message_id, producer_id, disconnected=True)
         else:
             nack()
             return
-        self.state.mark_processed(client_id)
+        if message_type == MsgType.PARTIAL_TOP and not self.eofs.is_disconnected(client_id):
+            self.state.mark_processed(client_id)
         if self.eofs.get(client_id) >= AGGREGATION_AMOUNT:
             self._release_client(client_id)
         self.last_received[producer_id] = (self.state.sequence, message_id)
@@ -102,6 +119,8 @@ class JoinFilter:
     def _recover_state(self, sequence, record):
         _, fields = deserialize_msg(record)
         client_id, message_id, producer_id, top_parcial = fields
+        if self.eofs.is_disconnected(client_id):
+            return
         self._process_data(client_id, top_parcial)
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
@@ -114,7 +133,7 @@ class JoinFilter:
                 mom.close()
             except Exception as e:
                 logging.error(f"Error closing message middleware: {e}")
-    
+
     def start(self):
         try:
             self.eofs.recover()
@@ -130,7 +149,7 @@ class JoinFilter:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

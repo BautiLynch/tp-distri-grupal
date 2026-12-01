@@ -1,6 +1,5 @@
 from datetime import datetime
 import os
-import socket
 import logging
 import sys
 
@@ -14,7 +13,8 @@ from common.message_protocol.internal import deserialize_msg, MsgType
 
 ID = os.environ["ID"]
 MOM_HOST = os.environ["MOM_HOST"]
-HEARTBEAT_QUEUE = os.environ["HEARTBEAT_QUEUE"]
+MONITOR_IPS = os.environ["MONITOR_IPS"].split(",")
+HEARTBEAT_PORT = int(os.environ["HEARTBEAT_PORT"])
 HEARTBEAT_INTERVAL = int(os.environ.get("HEARTBEAT_INTERVAL", 5))
 AVERAGE_PREFIX = os.environ["AVERAGE_PREFIX"]
 INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
@@ -30,7 +30,7 @@ class Average:
 
     def __init__(self):
         self.heartbeat = HeartbeatSender(
-            MOM_HOST, HEARTBEAT_QUEUE, socket.gethostname(), f"average_{ID}", HEARTBEAT_INTERVAL
+            MONITOR_IPS, HEARTBEAT_PORT, f"average_{ID}", HEARTBEAT_INTERVAL
         )
         self.shutdown = GracefulShutdown()
         self.last_received = {}
@@ -54,18 +54,21 @@ class Average:
             return hashing.get_hash_key(f"{client_id}_{fields[0]}", FILTER_AVERAGE_AMOUNT)
         return None
 
-    def _process_eof(self, client_id, message_id, producer_id):
-        count = self.eofs.save(client_id, producer_id)
+    def _process_eof(self, client_id, message_id, producer_id, disconnected):
+        count = self.eofs.save(client_id, producer_id, disconnected)
+        disconnected = self.eofs.is_disconnected(client_id)
+        if disconnected:
+            self.urls_by_client.pop(client_id, None)
         if count != FILTER_YEAR_AMOUNT:
             return
 
         date = datetime(YEAR, 1, 1)
         formatted_date = date.isoformat()
-        
+
         for url, amount in self.urls_by_client.get(client_id, {}).items():
             self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, "url:" + url, url, formatted_date, amount)
-        
-        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, "end")
+
+        self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, "end", disconnected)
         self._release_client(client_id)
 
     def _release_client(self, client_id):
@@ -88,13 +91,24 @@ class Average:
                     and "end" in self.results.last[1])):
             ack()
             return
+
+        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+            self.last_received[producer_id] = (self.state.sequence, message_id)
+            ack()
+            return
+
         if message_type == MsgType.WORD_YEAR_AMOUNT:
             url, date_modified, amount = fields
             self.state.save(client_id, message)
             self._add_amount(client_id, url, amount)
 
         elif message_type == MsgType.END_OF_RECORDS:
-            self._process_eof(client_id, message_id, producer_id)
+            logging.debug(
+                "%s received %s for client %s from %s (message=%s, disconnected=%s)",
+                f"average_{ID}", MsgType(message_type).name, client_id, producer_id,
+                message_id.hex(), fields[-1],
+            )
+            self._process_eof(client_id, message_id, producer_id, *fields)
         else:
             nack()
             return
@@ -106,6 +120,8 @@ class Average:
     def _recover_state(self, sequence, record):
         _, fields = deserialize_msg(record)
         client_id, message_id, producer_id, url, date_modified, amount = fields
+        if self.eofs.is_disconnected(client_id):
+            return
         self._add_amount(client_id, url, amount)
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
@@ -134,7 +150,7 @@ class Average:
 
 def main():
     logging.basicConfig(
-        level=logging.INFO,
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
