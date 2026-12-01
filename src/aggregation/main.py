@@ -40,7 +40,7 @@ class AggregationFilter:
         self.eofs = EofCounter(f"{STORAGE_PATH}/aggregation_{ID}_eofs", SPLITTER_AMOUNT)
         self.words_by_client = {}
         self.results = MessagePublisher(
-            self.output_queue, f"{STORAGE_PATH}/aggregation_{ID}.wal", f"aggregation_{ID}",
+            self.output_queue, f"{STORAGE_PATH}/aggregation_{ID}_publisher", f"aggregation_{ID}",
             get_routing_key=lambda message_type, client_id, fields: None,
         )
 
@@ -59,9 +59,10 @@ class AggregationFilter:
             self._release_client(client_id)
 
     def _release_client(self, client_id):
-        self.state.clear(client_id)
         self.eofs.clear(client_id)
+        self.state.clear(client_id)
         self.words_by_client.pop(client_id, None)
+        self.results.clear(client_id)
 
     def _process_words(self, client_id, words):
         counts = self.words_by_client.setdefault(client_id, {})

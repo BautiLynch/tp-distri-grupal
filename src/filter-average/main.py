@@ -49,7 +49,7 @@ class FilterAverage:
         self.baseline_eofs = EofCounter(
             f"{STORAGE_PATH}/filter_average_{ID}_baseline_eofs", FILTER_YEAR_AMOUNT
         )
-        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_average_{ID}.wal", f"filter_average_{ID}")
+        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_average_{ID}_publisher", f"filter_average_{ID}")
         self.words_by_client = {}
         self.average_by_client = {}
         self.pending_messages_by_client = {}
@@ -82,12 +82,13 @@ class FilterAverage:
             self._release_client(client_id)
 
     def _release_client(self, client_id):
-        self.state.clear(client_id)
         self.eofs.clear(client_id)
         self.baseline_eofs.clear(client_id)
+        self.state.clear(client_id)
         self.words_by_client.pop(client_id, None)
         self.pending_messages_by_client.pop(client_id, None)
         self.average_by_client.pop(client_id, None)
+        self.results.clear(client_id)
 
     def _process_abstract(self, client_id, message_id, url, amount_words):
         if self.average_by_client.get(client_id) is None:

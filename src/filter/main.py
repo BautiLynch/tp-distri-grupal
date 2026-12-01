@@ -45,9 +45,9 @@ class FilterYearPlus:
         )
 
         self.sections = {section.lower() for section in SECTIONS}
-        self.results = MessagePublisher(self.output_exchange, f"storage/filter_{ID}.wal", f"filter_{ID}")
+        self.results = MessagePublisher(self.output_exchange, f"storage/filter_{ID}_publisher", f"filter_{ID}")
         self.images = MessagePublisher(
-            self.output_exchange_image, f"storage/filter_{ID}_images.wal", f"filter_{ID}",
+            self.output_exchange_image, f"storage/filter_{ID}_images_publisher", f"filter_{ID}",
             get_routing_key=self._image_routing_key,
         )
 
@@ -77,6 +77,7 @@ class FilterYearPlus:
             elif message_type == MsgType.END_OF_RECORDS:
                 self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q1)
                 self.images.send(MsgType.END_OF_RECORDS, client_id, message_id, "end")
+                self._release_client(client_id)
         except Exception:
             logging.exception("Error processing message")
             nack()
@@ -84,6 +85,10 @@ class FilterYearPlus:
 
         self.last_received[producer_id] = message_id
         ack()
+
+    def _release_client(self, client_id):
+        self.results.clear(client_id)
+        self.images.clear(client_id)
 
     def close(self):
         self.heartbeat.stop()

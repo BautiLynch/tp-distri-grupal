@@ -42,7 +42,7 @@ class ImageGetter:
             MOM_HOST, OUTPUT_EXCHANGE, [], consume=False
         )
 
-        self.results = MessagePublisher(self.output_exchange, f"storage/image_getter_{ID}.wal", f"image_getter_{ID}")
+        self.results = MessagePublisher(self.output_exchange, f"storage/image_getter_{ID}_publisher", f"image_getter_{ID}")
         self.eofs = EofCounter(f"storage/image_getter_{ID}_eofs", FILTER_YEAR_PLUS_AMOUNT)
         self.rate_limited_until = 0
 
@@ -93,13 +93,17 @@ class ImageGetter:
             count = self.eofs.save(client_id, producer_id)
             if count == FILTER_YEAR_PLUS_AMOUNT:
                 self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q2)
-                self.eofs.clear(client_id)
+                self._release_client(client_id)
 
         else:
             nack()
             return
         self.last_received[producer_id] = message_id
         ack()
+
+    def _release_client(self, client_id):
+        self.eofs.clear(client_id)
+        self.results.clear(client_id)
 
     def close(self):
         self.heartbeat.stop()
@@ -114,7 +118,7 @@ class ImageGetter:
             self.eofs.recover()
             client_id = self.results.recover()
             if self.results.last is not None and "end" in self.results.last[1]:
-                self.eofs.clear(client_id)
+                self._release_client(client_id)
             self.heartbeat.start()
         except Exception:
             self.close()

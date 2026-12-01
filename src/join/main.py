@@ -39,7 +39,7 @@ class JoinFilter:
         )
 
         self.eofs = EofCounter(f"{STORAGE_PATH}/join_eofs", AGGREGATION_AMOUNT)
-        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/join.wal", "join")
+        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/join_publisher", "join")
         self.top_by_client = {} # Lista de palabras
 
     def _process_data(self, client_id, top_parcial):
@@ -70,9 +70,10 @@ class JoinFilter:
         self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q4)
 
     def _release_client(self, client_id):
-        self.state.clear(client_id)
         self.eofs.clear(client_id)
+        self.state.clear(client_id)
         self.top_by_client.pop(client_id, None)
+        self.results.clear(client_id)
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)

@@ -41,7 +41,7 @@ class FilterLanguage:
         self.eofs = EofCounter(f"{STORAGE_PATH}/filter_language_{ID}_eofs", SPLITTER_AMOUNT)
 
         self.words_by_client = {}
-        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_language_{ID}.wal", f"filter_language_{ID}")
+        self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_language_{ID}_publisher", f"filter_language_{ID}")
 
     def _process_word(self, client_id, language, word):
         word_sent = self.words_by_client.setdefault(client_id, {})
@@ -83,9 +83,10 @@ class FilterLanguage:
         ack()
 
     def _release_client(self, client_id):
-        self.state.clear(client_id)
         self.eofs.clear(client_id)
+        self.state.clear(client_id)
         self.words_by_client.pop(client_id, None)
+        self.results.clear(client_id)
 
     def _recover_state(self, sequence, record):
         _, fields = deserialize_msg(record)

@@ -25,16 +25,6 @@ class WriteAheadLog:
             raise OSError("Incomplete WAL write")
         self._sync()
 
-    def load(self):
-        self.file.seek(0)
-        last = None
-        record = self.read()
-        while record is not None:
-            status, message = record
-            last = message if status == PENDING else None
-            record = self.read()
-        return last
-
     def read(self):
         position = self.file.tell()
         header = self.file.read(5)

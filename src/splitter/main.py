@@ -41,7 +41,7 @@ class Splitter:
         )
 
         self.publisher = MessagePublisher(
-            self.output_exchange, f"storage/splitter_{ID}.wal", f"splitter_{ID}", get_routing_key=self._routing_key
+            self.output_exchange, f"storage/splitter_{ID}_publisher", f"splitter_{ID}", get_routing_key=self._routing_key
         )
         self.stopwords = self._load_stopwords("english") | self._load_stopwords("french")
 
@@ -100,6 +100,7 @@ class Splitter:
 
             elif message_type == MsgType.END_OF_RECORDS:
                 self.publisher.send(message_type, client_id, message_id, "end")
+                self._release_client(client_id)
 
             else:
                 raise ValueError(f"Unexpected splitter message type: {message_type}")
@@ -110,6 +111,9 @@ class Splitter:
             raise
         self.last_received[producer_id] = message_id
         ack()
+
+    def _release_client(self, client_id):
+        self.publisher.clear(client_id)
 
     def close(self):
         self.heartbeat.stop()

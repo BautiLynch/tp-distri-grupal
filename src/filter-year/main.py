@@ -44,11 +44,11 @@ class FilterYear:
         )
 
         self.averages = MessagePublisher(
-            self.output_exchange_average, f"{STORAGE_PATH}/filter_year_{ID}_average.wal", f"filter_year_{ID}",
+            self.output_exchange_average, f"{STORAGE_PATH}/filter_year_{ID}_average_publisher", f"filter_year_{ID}",
             get_routing_key=self._average_routing_key,
         )
         self.baselines = MessagePublisher(
-            self.output_exchange_filter_average, f"{STORAGE_PATH}/filter_year_{ID}_baseline.wal", f"filter_year_{ID}",
+            self.output_exchange_filter_average, f"{STORAGE_PATH}/filter_year_{ID}_baseline_publisher", f"filter_year_{ID}",
             get_routing_key=lambda message_type, client_id, fields: None,
         )
         self.eofs = EofCounter(f"{STORAGE_PATH}/filter_year_{ID}_eofs", SPLITTER_AMOUNT)
@@ -84,13 +84,18 @@ class FilterYear:
             if count == SPLITTER_AMOUNT:
                 self.baselines.send(MsgType.BASELINE_END, client_id, message_id, "end")
                 self.averages.send(message_type, client_id, message_id, "end")
-                self.eofs.clear(client_id)
+                self._release_client(client_id)
 
         else:
             nack()
             return
         self.last_received[producer_id] = message_id
         ack()
+
+    def _release_client(self, client_id):
+        self.eofs.clear(client_id)
+        self.baselines.clear(client_id)
+        self.averages.clear(client_id)
 
     def close(self):
         self.heartbeat.stop()
@@ -110,7 +115,7 @@ class FilterYear:
                     and self.baselines.last[0] == self.averages.last[0]
                     and "end" in self.baselines.last[1]
                     and "end" in self.averages.last[1]):
-                self.eofs.clear(baseline_client)
+                self._release_client(baseline_client)
             self.heartbeat.start()
         except Exception:
             self.close()

@@ -45,7 +45,7 @@ class Average:
         self.urls_by_client = {}
         self.eofs = EofCounter(f"{STORAGE_PATH}/average_{ID}_eofs", FILTER_YEAR_AMOUNT)
         self.results = MessagePublisher(
-            self.output_exchange, f"{STORAGE_PATH}/average_{ID}.wal", f"average_{ID}",
+            self.output_exchange, f"{STORAGE_PATH}/average_{ID}_publisher", f"average_{ID}",
             get_routing_key=self._routing_key,
         )
 
@@ -69,9 +69,10 @@ class Average:
         self._release_client(client_id)
 
     def _release_client(self, client_id):
-        self.state.clear(client_id)
         self.eofs.clear(client_id)
+        self.state.clear(client_id)
         self.urls_by_client.pop(client_id, None)
+        self.results.clear(client_id)
 
     def _add_amount(self, client_id, url, amount):
         urls = self.urls_by_client.setdefault(client_id, {})
