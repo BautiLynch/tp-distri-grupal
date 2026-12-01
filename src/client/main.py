@@ -14,7 +14,7 @@ from results import ResultWriter
 
 
 LOG_EVERY = 50000
-RETRY_DELAY = 1
+RETRY_DELAY = 5
 
 
 def socket_call(operation, *args):

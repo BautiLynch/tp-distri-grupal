@@ -10,8 +10,8 @@ from uuid import uuid4
 
 from common.heartbeat import HeartbeatSender
 from common import middleware, message_protocol
+from common.storage.wal import WriteAheadLog
 from common.message_protocol.fields import decode_fields, encode_fields
-from common.storage.wal import PROCESSED, WriteAheadLog
 from client_gateway import ClientGateway, publish_eof
 
 SERVER_HOST = os.environ["SERVER_HOST"]
@@ -32,7 +32,12 @@ if SPLITTER_AMOUNT < 1:
     raise ValueError("SPLITTER_AMOUNT must be greater than zero")
 
 
-def initialize_worker():
+_worker_wal_lock = None
+
+
+def initialize_worker(wal_lock):
+    global _worker_wal_lock
+    _worker_wal_lock = wal_lock
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(message)s",
@@ -51,29 +56,38 @@ class Gateway:
         self.shutdown_requested = threading.Event()
         signal.signal(signal.SIGTERM, self.handle_sigterm)
         signal.signal(signal.SIGINT, self.handle_sigterm)
+        self.wal_lock = multiprocessing.RLock()
+        self.wal = WriteAheadLog(Path(STORAGE_PATH) / "gateway_client.wal")
         self.next_client_id = 1
-        self.recover()
-        self.wal = WriteAheadLog(Path(f"{STORAGE_PATH}/gateway_client.wal"))
+        try:
+            self.recover()
+        except Exception:
+            self.wal.close()
+            raise
 
     def recover(self):
-        pending_clients = []
-        wal = WriteAheadLog(Path(f"{STORAGE_PATH}/gateway_client.wal"))
-
-        client_id = 0
-        record = wal.read()
-        while record is not None:
-            _, client_id_bytes = record
-            client_id = int.from_bytes(client_id_bytes, byteorder='big')
-            pending_clients.append((client_id))
-            record = wal.read()
-
-        self.next_client_id = max(self.next_client_id, client_id + 1)
+        pending_clients = set()
+        with self.wal_lock:
+            self.wal.file.seek(0)
+            record = self.wal.read()
+            while record is not None:
+                _, payload = record
+                client_id, finished = decode_fields(payload)
+                if type(client_id) is not int or client_id < 1 or not isinstance(finished, bool):
+                    raise ValueError("Invalid gateway client WAL record")
+                self.next_client_id = max(self.next_client_id, client_id + 1)
+                if finished:
+                    pending_clients.discard(client_id)
+                else:
+                    pending_clients.add(client_id)
+                record = self.wal.read()
 
         logging.debug(
             "Gateway recovery found %s pending clients; next client ID is %s",
             len(pending_clients), self.next_client_id,
         )
         if not pending_clients:
+            self._compact_wal()
             return
 
         filter_exchange = None
@@ -95,15 +109,41 @@ class Gateway:
                     client_id, message_id, "gateway", True,
                 )
                 publish_eof(message, filter_exchange, splitter_exchange)
+                with self.wal_lock:
+                    self.wal.save(encode_fields(client_id, True))
                 logging.info("Recovered pending EOF for client %s", client_id)
         finally:
-            wal.delete()
             for exchange in (filter_exchange, splitter_exchange):
                 if exchange is not None:
                     try:
                         exchange.close()
                     except Exception:
                         logging.exception("Could not close a gateway recovery connection")
+        self._compact_wal()
+
+    def _compact_wal(self):
+        with self.wal_lock:
+            path = self.wal.path
+            temporary_path = path.with_suffix(".tmp")
+            temporary = WriteAheadLog(temporary_path)
+            try:
+                temporary.discard()
+                if self.next_client_id > 1:
+                    temporary.save(encode_fields(self.next_client_id - 1, True))
+            finally:
+                temporary.close()
+            self.wal.close()
+            try:
+                os.replace(temporary_path, path)
+                if os.name != "nt":
+                    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
+            finally:
+                self.wal = WriteAheadLog(path)
+        logging.debug("Gateway WAL compacted; last assigned client ID is %s", self.next_client_id - 1)
 
     def handle_sigterm(self, signum, frame):
         self.shutdown_requested.set()
@@ -119,7 +159,7 @@ class Gateway:
 
     @staticmethod
     def handle_client_request(client_socket, client_id, client_dict, sigterm_received):
-        client = ClientGateway(client_socket, client_id, sigterm_received)
+        client = ClientGateway(client_socket, client_id, sigterm_received, _worker_wal_lock)
         try:
             client.run()
         except (OSError, EOFError) as error:
@@ -146,6 +186,7 @@ class Gateway:
             sigterm_received = manager.Value("c_short", 0)
             with multiprocessing.Pool(
                 processes=os.process_cpu_count(), initializer=initialize_worker,
+                initargs=(self.wal_lock,),
             ) as processes_pool:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
                     server_socket.bind((SERVER_HOST, SERVER_PORT))
@@ -162,7 +203,8 @@ class Gateway:
                                 client_id = self.next_client_id
                                 self.next_client_id += 1
                                 logging.debug("Assigned client ID %s; next available ID is %s", client_id, self.next_client_id)
-                                self.wal.save(int.to_bytes(client_id, byteorder='big'))
+                                with self.wal_lock:
+                                    self.wal.save(encode_fields(client_id, False))
                                 client_dict[client_id] = client_socket
                                 processes_pool.apply_async(
                                     Gateway.handle_client_request,
