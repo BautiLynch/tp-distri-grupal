@@ -6,6 +6,8 @@ from uuid import uuid4
 from common import middleware, message_protocol
 from common.message_protocol.external import MsgType, send_msg, recv_msg
 from common.socket_options import configure_keepalive
+from common.storage.wal import WriteAheadLog
+from common.message_protocol.fields import encode_fields
 from helpers import preprocess_article, parse_article
 
 MOM_HOST = os.environ["MOM_HOST"]
@@ -38,7 +40,7 @@ def publish_eof(message, filter_exchange, splitter_exchange):
         )
 
 class ClientGateway:
-    def __init__(self, client_socket, client_id, sigterm_received):
+    def __init__(self, client_socket, client_id, sigterm_received, wal_lock):
         self.client_socket = client_socket
         self.client_id = client_id
         self.sigterm_received = sigterm_received
@@ -46,10 +48,13 @@ class ClientGateway:
         self.splitter_exchange = None
         self.disconnected = False
         self.article_index = 0
+        self.wal_lock = wal_lock
+        self.wal = None
 
     def run(self):
         if self.sigterm_received.value:
             return
+        self.wal = WriteAheadLog(f"{STORAGE_PATH}/gateway_client.wal")
         configure_keepalive(self.client_socket)
         self.filter_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, FILTER_PREFIX, [str(index) for index in range(FILTER_AMOUNT)], consume=False
@@ -115,9 +120,12 @@ class ClientGateway:
             self.client_id, message_id, "gateway", message_id, disconnected,
         )
         publish_eof(message, self.filter_exchange, self.splitter_exchange)
+        with self.wal_lock:
+            self.wal.save(encode_fields(self.client_id, True))
+        logging.debug("Client %s recorded as finished in gateway WAL", self.client_id)
 
     def close(self):
-        for resource in (self.filter_exchange, self.splitter_exchange):
+        for resource in (self.filter_exchange, self.splitter_exchange, self.wal):
             if resource is not None:
                 try:
                     resource.close()

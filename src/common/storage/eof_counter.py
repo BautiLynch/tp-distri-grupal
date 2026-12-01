@@ -38,8 +38,8 @@ class EofCounter:
             self.disconnected.add(client_id)
         received.add(key)
         logging.debug(
-            "Received EOF for client %s from %s (%s/%s, disconnected=%s, counter=%s)",
-            client_id, key, count, self.expected, cancelled, self.directory,
+            "Received EOF for client %s (%s/%s, disconnected=%s)",
+            client_id, count, self.expected, cancelled,
         )
         return count
 
@@ -54,8 +54,8 @@ class EofCounter:
         self.disconnected.discard(client_id)
         if wal is not None:
             logging.debug(
-                "Released EOF state for client %s (%s/%s, disconnected=%s, counter=%s)",
-                client_id, count, self.expected, disconnected, self.directory,
+                "Released EOF state for client %s (%s/%s, disconnected=%s)",
+                client_id, count, self.expected, disconnected,
             )
 
     def recover(self):
