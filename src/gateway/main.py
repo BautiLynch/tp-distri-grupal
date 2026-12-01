@@ -92,7 +92,7 @@ class Gateway:
                 message_id = uuid4().bytes
                 message = message_protocol.internal.serialize_msg(
                     message_protocol.internal.MsgType.END_OF_RECORDS,
-                    self.client_id, message_id, "gateway", message_id, True,
+                    client_id, message_id, "gateway", message_id, True,
                 )
                 publish_eof(message, filter_exchange, splitter_exchange)
                 logging.info("Recovered pending EOF for client %s", client_id)
