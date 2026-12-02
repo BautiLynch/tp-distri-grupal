@@ -23,7 +23,6 @@ class WriteAheadLog:
         record = PENDING + len(message).to_bytes(4, "big") + message
         if self.file.write(record) != len(record):
             raise OSError("Incomplete WAL write")
-        self._sync()
 
     def read(self):
         position = self.file.tell()

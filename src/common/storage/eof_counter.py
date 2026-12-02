@@ -33,6 +33,7 @@ class EofCounter:
             path = os.path.join(self.directory, f"{client_id}.wal")
             self.wals[client_id] = WriteAheadLog(path)
         self.wals[client_id].save(encode_fields(count, producer_id, cancelled))
+        self.wals[client_id].mark_processed()
         self.counts[client_id] = count
         if cancelled:
             self.disconnected.add(client_id)
