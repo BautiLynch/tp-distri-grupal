@@ -1,4 +1,3 @@
-from datetime import datetime
 import os
 import logging
 import sys
@@ -21,7 +20,6 @@ INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
 FILTER_AVERAGE_AMOUNT = int(os.environ["FILTER_AVERAGE_AMOUNT"])
 FILTER_YEAR_AMOUNT = int(os.environ["FILTER_YEAR_AMOUNT"])
-YEAR = int(os.environ.get("YEAR"))
 
 STORAGE_PATH = os.environ.get("STORAGE_PATH", "storage")
 
@@ -50,8 +48,9 @@ class Average:
         )
 
     def _routing_key(self, message_type, client_id, fields):
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
-            return hashing.get_hash_key(f"{client_id}_{fields[0]}", FILTER_AVERAGE_AMOUNT)
+        if message_type == MsgType.Q5_CANDIDATE_BATCH:
+            destination, _ = fields
+            return destination
         return None
 
     def _process_eof(self, client_id, message_id, producer_id, disconnected):
@@ -62,11 +61,16 @@ class Average:
         if count != FILTER_YEAR_AMOUNT:
             return
 
-        date = datetime(YEAR, 1, 1)
-        formatted_date = date.isoformat()
-
+        batches = {}
         for url, amount in self.urls_by_client.get(client_id, {}).items():
-            self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, "url:" + url, url, formatted_date, amount)
+            destination = hashing.get_hash_key(f"{client_id}_{url}", FILTER_AVERAGE_AMOUNT)
+            batches.setdefault(destination, []).append((url, amount))
+
+        for destination, candidates in batches.items():
+            self.results.send(
+                MsgType.Q5_CANDIDATE_BATCH, client_id, message_id,
+                f"candidates:{destination}", destination, candidates,
+            )
 
         self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, "end", disconnected)
         self._release_client(client_id)

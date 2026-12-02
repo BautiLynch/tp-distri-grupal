@@ -114,21 +114,27 @@ class FilterAverage:
             ack()
             return
 
-        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+        is_data = message_type in (MsgType.WORD_YEAR_AMOUNT, MsgType.Q5_CANDIDATE_BATCH)
+        if is_data and self.eofs.is_disconnected(client_id):
             self.last_received[producer_id] = (self.state.sequence, message_id)
             ack()
             return
 
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
-            url, date_modified, amount = fields
+        if is_data:
             average_ready = int(client_id in self.average_by_client)
             record = encode_fields(message, average_ready)
             self.state.save(client_id, record)
 
-            if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
-                self._add_amount(client_id, url, amount)
+            if message_type == MsgType.Q5_CANDIDATE_BATCH:
+                _, candidates = fields
+                for url, amount in candidates:
+                    self._process_abstract(client_id, message_id, url, amount)
             else:
-                self._process_abstract(client_id, message_id, url, amount)
+                url, date_modified, amount = fields
+                if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
+                    self._add_amount(client_id, url, amount)
+                else:
+                    self._process_abstract(client_id, message_id, url, amount)
 
         elif message_type in (MsgType.BASELINE_END, MsgType.END_OF_RECORDS):
             logging.debug(
@@ -141,23 +147,29 @@ class FilterAverage:
         else:
             nack()
             return
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
+        if is_data:
             self.state.mark_processed(client_id)
         self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
 
     def _recover_state(self, sequence, record):
         message, average_ready = decode_fields(record)
-        _, fields = deserialize_msg(message)
-        client_id, message_id, producer_id, url, date_modified, amount = fields
+        message_type, fields = deserialize_msg(message)
+        client_id, message_id, producer_id, *fields = fields
         if self.eofs.is_disconnected(client_id):
             return
         if average_ready and client_id not in self.average_by_client:
             self._calculate_average(client_id)
-        if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
-            self._add_amount(client_id, url, amount)
-        elif not average_ready:
-            self.pending_messages_by_client.setdefault(client_id, []).append((url, amount))
+        if message_type == MsgType.Q5_CANDIDATE_BATCH:
+            _, candidates = fields
+            if not average_ready:
+                self.pending_messages_by_client.setdefault(client_id, []).extend(candidates)
+        else:
+            url, date_modified, amount = fields
+            if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
+                self._add_amount(client_id, url, amount)
+            elif not average_ready:
+                self.pending_messages_by_client.setdefault(client_id, []).append((url, amount))
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
             self.last_received[producer_id] = (sequence, message_id)

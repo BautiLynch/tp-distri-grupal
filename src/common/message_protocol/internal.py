@@ -20,6 +20,7 @@ class MsgType(IntEnum):
     ELECTION = auto()
     ELECTION_OK = auto()
     COORDINATOR = auto()
+    Q5_CANDIDATE_BATCH = auto()
 
 
 MESSAGE_TYPE_OFFSET = 0
