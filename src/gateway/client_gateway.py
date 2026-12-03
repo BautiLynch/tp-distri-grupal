@@ -8,6 +8,7 @@ from common.message_protocol.external import MsgType, send_msg, recv_msg
 from common.socket_options import configure_keepalive
 from common.storage.wal import WriteAheadLog
 from common.message_protocol.fields import encode_fields
+from common.message_protocol.batches import batches
 from helpers import preprocess_article, parse_article
 
 MOM_HOST = os.environ["MOM_HOST"]
@@ -45,9 +46,11 @@ class ClientGateway:
         self.client_id = client_id
         self.sigterm_received = sigterm_received
         self.filter_exchange = None
+        self.article_index = 0
+        self.filter_batch_index = 0
+        self.splitter_batch_index = 0
         self.splitter_exchange = None
         self.disconnected = False
-        self.article_index = 0
         self.wal_lock = wal_lock
         self.wal = None
 
@@ -65,9 +68,9 @@ class ClientGateway:
         self.send_client_info()
         while not self.sigterm_received.value:
             message_type, fields = self.receive_message()
-            if message_type == MsgType.ARTICLE:
-                article, = fields
-                self.process_article(article)
+            if message_type == MsgType.ARTICLE_BATCH:
+                rows, = fields
+                self.process_batch(rows)
             elif message_type == MsgType.END_OF_RECORDS:
                 self.send_eof(False)
                 send_msg(self.client_socket, MsgType.ACK)
@@ -96,22 +99,31 @@ class ClientGateway:
             self.disconnected = True
             raise
 
-    def process_article(self, article):
-        filtered_article, splitter_article = preprocess_article(parse_article(article))
-        message_id = uuid4().bytes
-        filtered = message_protocol.internal.serialize_msg(
-            message_protocol.internal.MsgType.FILTER_ARTICLE,
-            self.client_id, message_id, "gateway", *filtered_article,
+    def process_batch(self, articles):
+        filtered, split = [], []
+        for article in articles:
+            filter_row, split_row = preprocess_article(parse_article(article))
+            filtered.append(filter_row)
+            if split_row is not None:
+                split.append(split_row)
+        self.article_index += len(articles)
+        self.filter_batch_index = self._send_batches(
+            self.filter_exchange, message_protocol.internal.MsgType.FILTER_ARTICLE_BATCH,
+            filtered, self.filter_batch_index, FILTER_AMOUNT,
         )
-        self.filter_exchange.send_to(filtered, str(self.article_index % FILTER_AMOUNT))
-        if splitter_article is not None:
-            message_id = uuid4().bytes
-            split = message_protocol.internal.serialize_msg(
-                message_protocol.internal.MsgType.SPLITTER_ARTICLE,
-                self.client_id, message_id, "gateway", *splitter_article,
-            )
-            self.splitter_exchange.send_to(split, str(self.article_index % SPLITTER_AMOUNT))
-        self.article_index += 1
+        self.splitter_batch_index = self._send_batches(
+            self.splitter_exchange, message_protocol.internal.MsgType.SPLITTER_ARTICLE_BATCH,
+            split, self.splitter_batch_index, SPLITTER_AMOUNT,
+        )
+
+    def _send_batches(self, exchange, kind, rows, index, replicas):
+        for part in batches(rows):
+            message_id = encode_fields(self.client_id, kind, index)
+            message = message_protocol.internal.serialize_msg(kind, self.client_id, message_id, "gateway", part)
+            # No usamos queue para no tener que coordinar el EOF
+            exchange.send_to(message, str(index % replicas))
+            index += 1
+        return index
 
     def send_eof(self, disconnected):
         message_id = uuid4().bytes

@@ -49,7 +49,7 @@ class JoinFilter:
 
         top_client = self.top_by_client.get(client_id, [])
         top_client.extend(new_words)
-        top_client.sort(reverse=True)
+        top_client.sort(key=lambda item: item.amount, reverse=True)
 
         self.top_by_client[client_id] = top_client[:TOP_SIZE]
 
@@ -63,7 +63,7 @@ class JoinFilter:
 
         if not disconnected:
             final_top = self.top_by_client.get(client_id, [])
-            final_top.sort(reverse=True)
+            final_top.sort(key=lambda item: item.amount, reverse=True)
 
             result = [
                 (item.key, item.amount)

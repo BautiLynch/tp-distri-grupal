@@ -1,3 +1,4 @@
+from collections import Counter
 import os
 import logging
 import sys
@@ -20,6 +21,8 @@ STOPWORDS_PATH = os.environ.get("STOPWORDS_PATH", "stopwords")
 AGGREGATION_AMOUNT = int(os.environ["AGGREGATION_AMOUNT"])
 FILTER_YEAR_AMOUNT = int(os.environ["FILTER_YEAR_AMOUNT"])
 FILTER_LANGUAGE_AMOUNT = int(os.environ["FILTER_LANGUAGE_AMOUNT"])
+AVERAGE_AMOUNT = int(os.environ["AVERAGE_AMOUNT"])
+WORD_BATCH_SIZE = int(os.environ.get("WORD_BATCH_SIZE", "1000"))
 if not (AGGREGATION_AMOUNT == FILTER_LANGUAGE_AMOUNT >= 1) or FILTER_YEAR_AMOUNT < 1:
     raise ValueError("aggregation y filter_language deben tener la misma cantidad de replicas; filter_year debe tener al menos una")
 
@@ -46,13 +49,10 @@ class Splitter:
         self.stopwords = self._load_stopwords("english") | self._load_stopwords("french")
 
     def _routing_key(self, message_type, client_id, fields):
-        if message_type == MsgType.WORD_BATCH:
-            word = fields[1][0]
-            key = hashing.get_hash_key(f"{client_id}_{word}", FILTER_LANGUAGE_AMOUNT)
-            return f"words_{key}"
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
-            key = hashing.get_hash_key(f"{client_id}_{fields[0]}", FILTER_YEAR_AMOUNT)
-            return f"urls_{key}"
+        if message_type == MsgType.WORD_SUMMARY_BATCH:
+            return f"words_{fields[0]}"
+        if message_type == MsgType.URL_AMOUNT_BATCH:
+            return f"urls_{fields[0]}"
         return None
 
     def _load_stopwords(self, language):
@@ -62,31 +62,33 @@ class Splitter:
 
         return set(stopwords_list)
 
-    def _split_and_send(self, client_id, message_id, article):
-        url, language, date_modified, abstract = article
-        text = "".join(char if char.isalnum() or char == "_" else " "
-                       for char in abstract.lower())
-        words = text.split()
-        word_count = {}
-
-        for word in words:
-            if word in self.stopwords or word.isdecimal():
+    def _split_and_send(self, client_id, message_id, articles):
+        frequencies = Counter()
+        languages = {}
+        amounts = {}
+        for url, language, date_modified, abstract in articles:
+            text = "".join(char if char.isalnum() or char == "_" else " " for char in abstract.lower())
+            words = Counter(word for word in text.split() if word not in self.stopwords and not word.isdecimal())
+            if not words:
                 continue
-            word_count[word] = word_count.get(word, 0) + 1
+            frequencies.update(words.keys())
+            for word in words:
+                languages.setdefault(word, set()).add(language)
+            url_key = f"{client_id}_{url}"
+            partition = (hashing.get_hash_key(url_key, FILTER_YEAR_AMOUNT),
+                         hashing.get_hash_key(url_key, AVERAGE_AMOUNT))
+            amounts.setdefault(partition, []).append((url, date_modified, sum(words.values())))
 
-        batches = {}
-        for word in word_count:
-            if self.shutdown.requested.is_set():
-                break
-            key = hashing.get_hash_key(f"{client_id}_{word}", FILTER_LANGUAGE_AMOUNT)
-            batches.setdefault(key, []).append(word)
-
-        for key, batch in batches.items():
-            if self.shutdown.requested.is_set():
-                break
-            self.publisher.send(MsgType.WORD_BATCH, client_id, message_id, f"words:{key}", language, batch)
-        if word_count:
-            self.publisher.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, "amount", url, date_modified, sum(word_count.values()))
+        summaries = {}
+        for word, count in frequencies.items():
+            destination = hashing.get_hash_key(f"{client_id}_{word}", FILTER_LANGUAGE_AMOUNT)
+            summaries.setdefault(destination, []).append((word, count, sorted(languages[word])))
+        for destination, rows in summaries.items():
+            self.publisher.send_batches(MsgType.WORD_SUMMARY_BATCH, client_id, message_id,
+                                        f"words:{destination}", rows, destination, size=WORD_BATCH_SIZE)
+        for (year, average), rows in amounts.items():
+            self.publisher.send_batches(MsgType.URL_AMOUNT_BATCH, client_id, message_id,
+                                        f"amount:{year}:{average}", rows, year, average)
 
     def process_message(self, message, ack, nack):
         try:
@@ -96,8 +98,9 @@ class Splitter:
                 ack()
                 return
 
-            if message_type == MsgType.SPLITTER_ARTICLE:
-                self._split_and_send(client_id, message_id, fields)
+            if message_type in (MsgType.SPLITTER_ARTICLE, MsgType.SPLITTER_ARTICLE_BATCH):
+                articles = fields[0] if message_type == MsgType.SPLITTER_ARTICLE_BATCH else [fields]
+                self._split_and_send(client_id, message_id, articles)
 
             elif message_type == MsgType.END_OF_RECORDS:
                 logging.debug(

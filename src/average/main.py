@@ -1,4 +1,3 @@
-from datetime import datetime
 import os
 import logging
 import sys
@@ -21,7 +20,6 @@ INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
 FILTER_AVERAGE_AMOUNT = int(os.environ["FILTER_AVERAGE_AMOUNT"])
 FILTER_YEAR_AMOUNT = int(os.environ["FILTER_YEAR_AMOUNT"])
-YEAR = int(os.environ.get("YEAR"))
 
 STORAGE_PATH = os.environ.get("STORAGE_PATH", "storage")
 
@@ -50,8 +48,9 @@ class Average:
         )
 
     def _routing_key(self, message_type, client_id, fields):
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
-            return hashing.get_hash_key(f"{client_id}_{fields[0]}", FILTER_AVERAGE_AMOUNT)
+        if message_type == MsgType.Q5_CANDIDATE_BATCH:
+            destination, _ = fields
+            return destination
         return None
 
     def _process_eof(self, client_id, message_id, producer_id, disconnected):
@@ -62,11 +61,16 @@ class Average:
         if count != FILTER_YEAR_AMOUNT:
             return
 
-        date = datetime(YEAR, 1, 1)
-        formatted_date = date.isoformat()
-
+        batches = {}
         for url, amount in self.urls_by_client.get(client_id, {}).items():
-            self.results.send(MsgType.WORD_YEAR_AMOUNT, client_id, message_id, "url:" + url, url, formatted_date, amount)
+            destination = hashing.get_hash_key(f"{client_id}_{url}", FILTER_AVERAGE_AMOUNT)
+            batches.setdefault(destination, []).append((url, amount))
+
+        for destination, candidates in batches.items():
+            self.results.send_batches(
+                MsgType.Q5_CANDIDATE_BATCH, client_id, message_id,
+                f"candidates:{destination}", candidates, destination,
+            )
 
         self.results.send(MsgType.END_OF_RECORDS, client_id, message_id, "end", disconnected)
         self._release_client(client_id)
@@ -81,6 +85,11 @@ class Average:
         urls = self.urls_by_client.setdefault(client_id, {})
         urls[url] = urls.get(url, 0) + amount
 
+    def _apply_amounts(self, client_id, fields):
+        rows = fields[-1]
+        for url, _, amount in rows:
+            self._add_amount(client_id, url, amount)
+
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
         client_id, message_id, producer_id, *fields = fields
@@ -92,15 +101,14 @@ class Average:
             ack()
             return
 
-        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+        if message_type == MsgType.URL_AMOUNT_BATCH and self.eofs.is_disconnected(client_id):
             self.last_received[producer_id] = (self.state.sequence, message_id)
             ack()
             return
 
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
-            url, date_modified, amount = fields
+        if message_type == MsgType.URL_AMOUNT_BATCH:
             self.state.save(client_id, message)
-            self._add_amount(client_id, url, amount)
+            self._apply_amounts(client_id, fields)
 
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
@@ -112,17 +120,17 @@ class Average:
         else:
             nack()
             return
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
+        if message_type == MsgType.URL_AMOUNT_BATCH:
             self.state.mark_processed(client_id)
         self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
 
     def _recover_state(self, sequence, record):
         _, fields = deserialize_msg(record)
-        client_id, message_id, producer_id, url, date_modified, amount = fields
+        client_id, message_id, producer_id, *fields = fields
         if self.eofs.is_disconnected(client_id):
             return
-        self._add_amount(client_id, url, amount)
+        self._apply_amounts(client_id, fields)
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
             self.last_received[producer_id] = (sequence, message_id)

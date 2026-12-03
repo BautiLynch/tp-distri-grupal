@@ -10,6 +10,8 @@ class MsgType(IntEnum):
     END_OF_RECORDS = auto()
     HANDLER_ADDRESS = auto()
     RESULT = auto()
+    ARTICLE_BATCH = auto()
+    RESULT_BATCH = auto()
 
 
 HEADER_SIZE = 2 * UINT32_SIZE

@@ -8,6 +8,7 @@ from common.shutdown import GracefulShutdown
 from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
+from common.message_protocol.batches import word_summary
 from common.message_protocol.internal import deserialize_msg, MsgType
 from common.message_protocol.queries import QueryId
 
@@ -20,6 +21,7 @@ INPUT_EXCHANGE = os.environ["INPUT_EXCHANGE"]
 OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
 STORAGE_PATH = os.environ.get("STORAGE_PATH", "storage")
 SPLITTER_AMOUNT = int(os.environ["SPLITTER_AMOUNT"])
+EN_AND_FR = "en+fr"
 
 
 class FilterLanguage:
@@ -43,13 +45,23 @@ class FilterLanguage:
         self.words_by_client = {}
         self.results = MessagePublisher(self.output_exchange, f"{STORAGE_PATH}/filter_language_{ID}_publisher", f"filter_language_{ID}")
 
-    def _process_word(self, client_id, language, word):
-        word_sent = self.words_by_client.setdefault(client_id, {})
-        language_sent = word_sent.setdefault(word, set())
-        if language in language_sent:
-            return False
-        language_sent.add(language)
-        return len(language_sent) == 2
+    def _update_words(self, client_id, summary):
+        known = self.words_by_client.setdefault(client_id, {})
+        matches = []
+        for word, _, languages in summary:
+            seen = known.get(word)
+            if seen == EN_AND_FR:
+                continue
+            for language in languages:
+                if language not in ("en", "fr") or language == seen:
+                    continue
+                if seen is None:
+                    seen = known[word] = language
+                else:
+                    known[word] = EN_AND_FR
+                    matches.append((word,))
+                    break
+        return matches
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
@@ -62,17 +74,15 @@ class FilterLanguage:
             ack()
             return
 
-        if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
+        if message_type == MsgType.WORD_SUMMARY_BATCH and self.eofs.is_disconnected(client_id):
             self.last_received[producer_id] = (self.state.sequence, message_id)
             ack()
             return
 
-        if message_type == MsgType.WORD_BATCH:
-            language, words = fields
+        if message_type == MsgType.WORD_SUMMARY_BATCH:
             self.state.save(client_id, message)
-            for word in words:
-                if self._process_word(client_id, language, word):
-                    self.results.send(MsgType.RESULT, client_id, message_id, "word:" + word, QueryId.Q3, word)
+            matches = self._update_words(client_id, word_summary(message_type, fields))
+            self.results.send_batches(MsgType.RESULT_BATCH, client_id, message_id, "q3", matches, QueryId.Q3)
 
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
@@ -89,8 +99,10 @@ class FilterLanguage:
         else:
             nack()
             return
-        if message_type == MsgType.WORD_BATCH:
+        
+        if message_type == MsgType.WORD_SUMMARY_BATCH:
             self.state.mark_processed(client_id)
+            
         self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
 
@@ -101,12 +113,11 @@ class FilterLanguage:
         self.results.clear(client_id)
 
     def _recover_state(self, sequence, record):
-        _, fields = deserialize_msg(record)
-        client_id, message_id, producer_id, language, words = fields
+        message_type, fields = deserialize_msg(record)
+        client_id, message_id, producer_id, *fields = fields
         if self.eofs.is_disconnected(client_id):
             return
-        for word in words:
-            self._process_word(client_id, language, word)
+        self._update_words(client_id, word_summary(message_type, fields))
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
             self.last_received[producer_id] = (sequence, message_id)

@@ -9,8 +9,7 @@ class MsgType(IntEnum):
     RESULT = 1
     QUERY_END = auto()
     PARTIAL_TOP = auto()
-    WORD_YEAR_AMOUNT = auto()
-    END_OF_RECORDS = auto()
+    END_OF_RECORDS = 5
     SPLITTER_ARTICLE = auto()
     GET_IMAGE = auto()
     FILTER_ARTICLE = auto()
@@ -20,6 +19,13 @@ class MsgType(IntEnum):
     ELECTION = auto()
     ELECTION_OK = auto()
     COORDINATOR = auto()
+    Q5_CANDIDATE_BATCH = auto()
+    FILTER_ARTICLE_BATCH = auto()
+    SPLITTER_ARTICLE_BATCH = auto()
+    WORD_SUMMARY_BATCH = auto()
+    URL_AMOUNT_BATCH = auto()
+    BASELINE_BATCH = auto()
+    RESULT_BATCH = auto()
 
 
 MESSAGE_TYPE_OFFSET = 0

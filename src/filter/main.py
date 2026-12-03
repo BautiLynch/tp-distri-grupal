@@ -65,15 +65,18 @@ class FilterYearPlus:
                 ack()
                 return
 
-            if message_type == MsgType.FILTER_ARTICLE:
-                name, url, language, date_modified, image_url, sections = fields
-
-                if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
+            if message_type == MsgType.FILTER_ARTICLE_BATCH:
+                articles = fields[0]
+                matches = []
+                for index, (name, url, language, date_modified, image_url, sections) in enumerate(articles):
+                    if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year > YEAR:
+                        continue
                     if language.lower() == LANGUAGE.lower():
-                        self.results.send(MsgType.RESULT, client_id, message_id, "", QueryId.Q1, url, date_modified)
-
+                        matches.append((url, date_modified))
                     if self.sections.intersection(section.lower() for section in sections):
-                        self.images.send(MsgType.GET_IMAGE, client_id, message_id, "", url, name, image_url)
+                        self.images.send(MsgType.GET_IMAGE, client_id, message_id, f"image:{index}",
+                                         url, name, image_url)
+                self.results.send_batches(MsgType.RESULT_BATCH, client_id, message_id, "q1", matches, QueryId.Q1)
 
             elif message_type == MsgType.END_OF_RECORDS:
                 logging.debug(

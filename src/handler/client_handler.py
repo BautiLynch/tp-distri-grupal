@@ -89,6 +89,8 @@ class ClientHandler:
                     self.finished = len(self.completed_queries) == len(QUERY_REPLICAS)
                     if self.finished:
                         self.send_message(ExternalMsgType.END_OF_RECORDS, False)
+            elif message_type == InternalMsgType.RESULT_BATCH:
+                self.send_message(ExternalMsgType.RESULT_BATCH, *body)
             elif message_type == InternalMsgType.RESULT:
                 self.send_message(ExternalMsgType.RESULT, *body)
             else:

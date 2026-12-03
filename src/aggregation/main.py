@@ -9,6 +9,7 @@ from common.shutdown import GracefulShutdown
 from common.storage.message_publisher import MessagePublisher
 from common.storage.eof_counter import EofCounter
 from common.storage.state_log import StateLog
+from common.message_protocol.batches import word_summary
 from common.message_protocol.internal import deserialize_msg, MsgType
 
 ID = os.environ["ID"]
@@ -69,9 +70,9 @@ class AggregationFilter:
 
     def _process_words(self, client_id, words):
         counts = self.words_by_client.setdefault(client_id, {})
-        for word in words:
+        for word, amount, _ in words:
             # Q4 cuenta abstracts que contienen la palabra, no repeticiones.
-            counts[word] = counts.get(word, 0) + 1
+            counts[word] = counts.get(word, 0) + amount
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
@@ -84,15 +85,14 @@ class AggregationFilter:
             ack()
             return
 
-        if message_type == MsgType.WORD_BATCH and self.eofs.is_disconnected(client_id):
+        if message_type == MsgType.WORD_SUMMARY_BATCH and self.eofs.is_disconnected(client_id):
             self.last_received[producer_id] = (self.state.sequence, message_id)
             ack()
             return
 
-        if message_type == MsgType.WORD_BATCH:
-            language, words = fields
+        if message_type == MsgType.WORD_SUMMARY_BATCH:
             self.state.save(client_id, message)
-            self._process_words(client_id, words)
+            self._process_words(client_id, word_summary(message_type, fields))
 
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
@@ -104,17 +104,19 @@ class AggregationFilter:
         else:
             nack()
             return
-        if message_type == MsgType.WORD_BATCH:
+        
+        if message_type == MsgType.WORD_SUMMARY_BATCH:
             self.state.mark_processed(client_id)
+            
         self.last_received[producer_id] = (self.state.sequence, message_id)
         ack()
 
     def _recover_state(self, sequence, record):
-        _, fields = deserialize_msg(record)
-        client_id, message_id, producer_id, language, words = fields
+        message_type, fields = deserialize_msg(record)
+        client_id, message_id, producer_id, *fields = fields
         if self.eofs.is_disconnected(client_id):
             return
-        self._process_words(client_id, words)
+        self._process_words(client_id, word_summary(message_type, fields))
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
             self.last_received[producer_id] = (sequence, message_id)
