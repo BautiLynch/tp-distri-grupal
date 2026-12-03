@@ -134,6 +134,7 @@ class ClientGateway:
         publish_eof(message, self.filter_exchange, self.splitter_exchange)
         with self.wal_lock:
             self.wal.save(encode_fields(self.client_id, True))
+            self.wal.mark_processed()
         logging.debug("Client %s recorded as finished in gateway WAL", self.client_id)
 
     def close(self):

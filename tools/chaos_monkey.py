@@ -14,7 +14,7 @@ import time
 
 DEFAULT_TARGETS = (
     "filter,filter_language,filter_year,filter_average,image_getter,"
-    "splitter,aggregation,average,join"
+    "splitter,aggregation,average,join,monitor"
 )
 
 INTERVAL = float(os.environ.get("CHAOS_INTERVAL", 15))
