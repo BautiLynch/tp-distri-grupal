@@ -111,6 +111,7 @@ class Gateway:
                 publish_eof(message, filter_exchange, splitter_exchange)
                 with self.wal_lock:
                     self.wal.save(encode_fields(client_id, True))
+                    self.wal.mark_processed()
                 logging.info("Recovered pending EOF for client %s", client_id)
         finally:
             for exchange in (filter_exchange, splitter_exchange):
@@ -205,6 +206,7 @@ class Gateway:
                                 logging.debug("Assigned client ID %s; next available ID is %s", client_id, self.next_client_id)
                                 with self.wal_lock:
                                     self.wal.save(encode_fields(client_id, False))
+                                    self.wal.mark_processed()
                                 client_dict[client_id] = client_socket
                                 processes_pool.apply_async(
                                     Gateway.handle_client_request,

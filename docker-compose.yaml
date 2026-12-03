@@ -3,8 +3,6 @@ networks:
     name: tp-distri-grupal-network
     ipam:
       config:
-        # Las IPs dinamicas salen de ip_range (172.28.128.0 - 172.28.255.255).
-        # La mitad baja queda para IPs fijas: los monitores usan 172.28.0.10, .11, .12, ...
         - subnet: 172.28.0.0/16
           ip_range: 172.28.128.0/17
 services:
