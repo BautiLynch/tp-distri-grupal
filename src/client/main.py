@@ -10,6 +10,7 @@ import sys
 
 from common.message_protocol import external
 from common.socket_options import configure_keepalive
+from common.message_protocol.batches import batches
 from results import ResultWriter
 
 
@@ -124,11 +125,16 @@ class Client:
                     if disconnected:
                         raise ConnectionError("Handler cancelled the request")
                     return
-                if message_type != external.MsgType.RESULT:
+                if message_type == external.MsgType.RESULT_BATCH:
+                    query_id, rows = fields
+                elif message_type == external.MsgType.RESULT:
+                    query_id, *row = fields
+                    rows = [row]
+                else:
                     raise ValueError(f"Unexpected handler message {message_type}")
-                query_id, *result = fields
-                output.write(query_id, result)
-                received_count += 1
+                for row in rows:
+                    output.write(query_id, row)
+                received_count += len(rows)
                 if received_count % LOG_EVERY == 0:
                     logging.debug(
                         "Client %s received %s results", client_id, received_count,
@@ -141,11 +147,9 @@ class Client:
             self.receiver_ready.set()
 
     def _send_records(self, connection, source):
-        for sent_count, line in enumerate(source, start=1):
+        for rows in batches(source):
             self._check_stopping()
-            socket_call(external.send_msg, connection, external.MsgType.ARTICLE, line)
-            if sent_count % LOG_EVERY == 0:
-                logging.debug("Client sent %s articles", sent_count)
+            socket_call(external.send_msg, connection, external.MsgType.ARTICLE_BATCH, rows)
         self._check_stopping()
         socket_call(external.send_msg, connection, external.MsgType.END_OF_RECORDS, False)
         connection.settimeout(self.connection_timeout)

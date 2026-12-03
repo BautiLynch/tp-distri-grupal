@@ -1,4 +1,3 @@
-from datetime import datetime
 import os
 import logging
 import sys
@@ -24,7 +23,6 @@ OUTPUT_EXCHANGE = os.environ["OUTPUT_EXCHANGE"]
 AVERAGE_AMOUNT = int(os.environ["AVERAGE_AMOUNT"])
 FILTER_YEAR_AMOUNT = int(os.environ["FILTER_YEAR_AMOUNT"])
 STORAGE_PATH = os.environ.get("STORAGE_PATH", "storage")
-YEAR = int(os.environ["YEAR"])
 
 
 class FilterAverage:
@@ -37,7 +35,7 @@ class FilterAverage:
         self.last_received = {}
         self.state = StateLog(f"{STORAGE_PATH}/filter_average_{ID}_state")
         self.input_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
-            MOM_HOST, INPUT_EXCHANGE, [ID], consume=True, queue_name=f"filter_average_{ID}"
+            MOM_HOST, INPUT_EXCHANGE, [ID, "baseline"], consume=True, queue_name=f"filter_average_{ID}"
         )
         self.output_exchange = middleware.MessageMiddlewareExchangeRabbitMQ(
             MOM_HOST, OUTPUT_EXCHANGE, [], consume=False
@@ -79,8 +77,8 @@ class FilterAverage:
 
             logging.info(f"Average for client {client_id} calculated: {self.average_by_client[client_id]}")
             logging.info(f"Processing pending messages for client {client_id}: length {len(self.pending_messages_by_client.get(client_id, []))}")
-            for url, amount_words in self.pending_messages_by_client.get(client_id, []):
-                self._process_abstract(client_id, message_id, url, amount_words)
+            pending = self.pending_messages_by_client.get(client_id, [])
+            self._emit_candidates(client_id, message_id, pending)
 
         if total == FILTER_YEAR_AMOUNT + AVERAGE_AMOUNT:
             self.results.send(MsgType.QUERY_END, client_id, message_id, "end", QueryId.Q5, disconnected)
@@ -95,13 +93,21 @@ class FilterAverage:
         self.average_by_client.pop(client_id, None)
         self.results.clear(client_id)
 
-    def _process_abstract(self, client_id, message_id, url, amount_words):
-        if self.average_by_client.get(client_id) is None:
-            self.pending_messages_by_client.setdefault(client_id, []).append((url, amount_words))
-            return
+    def _emit_candidates(self, client_id, message_id, rows):
+        threshold = self.average_by_client[client_id]
+        matches = ((url, amount) for url, amount in rows if amount > threshold)
+        self.results.send_batches(MsgType.RESULT_BATCH, client_id, message_id, "q5", matches, QueryId.Q5)
 
-        if amount_words > self.average_by_client[client_id]:
-            self.results.send(MsgType.RESULT, client_id, message_id, "url:" + url, QueryId.Q5, url, amount_words)
+    def _apply_data(self, client_id, kind, fields, average_ready, message_id=None):
+        if kind == MsgType.BASELINE_BATCH:
+            for url, amount in fields[0]:
+                self._add_amount(client_id, url, amount)
+            return
+        _, candidates = fields
+        if not average_ready:
+            self.pending_messages_by_client.setdefault(client_id, []).extend(candidates)
+        elif message_id is not None:
+            self._emit_candidates(client_id, message_id, candidates)
 
     def process_message(self, message, ack, nack):
         message_type, fields = deserialize_msg(message)
@@ -114,7 +120,7 @@ class FilterAverage:
             ack()
             return
 
-        is_data = message_type in (MsgType.WORD_YEAR_AMOUNT, MsgType.Q5_CANDIDATE_BATCH)
+        is_data = message_type in (MsgType.Q5_CANDIDATE_BATCH, MsgType.BASELINE_BATCH)
         if is_data and self.eofs.is_disconnected(client_id):
             self.last_received[producer_id] = (self.state.sequence, message_id)
             ack()
@@ -125,16 +131,7 @@ class FilterAverage:
             record = encode_fields(message, average_ready)
             self.state.save(client_id, record)
 
-            if message_type == MsgType.Q5_CANDIDATE_BATCH:
-                _, candidates = fields
-                for url, amount in candidates:
-                    self._process_abstract(client_id, message_id, url, amount)
-            else:
-                url, date_modified, amount = fields
-                if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
-                    self._add_amount(client_id, url, amount)
-                else:
-                    self._process_abstract(client_id, message_id, url, amount)
+            self._apply_data(client_id, message_type, fields, average_ready, message_id)
 
         elif message_type in (MsgType.BASELINE_END, MsgType.END_OF_RECORDS):
             logging.debug(
@@ -160,16 +157,7 @@ class FilterAverage:
             return
         if average_ready and client_id not in self.average_by_client:
             self._calculate_average(client_id)
-        if message_type == MsgType.Q5_CANDIDATE_BATCH:
-            _, candidates = fields
-            if not average_ready:
-                self.pending_messages_by_client.setdefault(client_id, []).extend(candidates)
-        else:
-            url, date_modified, amount = fields
-            if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
-                self._add_amount(client_id, url, amount)
-            elif not average_ready:
-                self.pending_messages_by_client.setdefault(client_id, []).append((url, amount))
+        self._apply_data(client_id, message_type, fields, average_ready)
         last = self.last_received.get(producer_id)
         if last is None or sequence > last[0]:
             self.last_received[producer_id] = (sequence, message_id)

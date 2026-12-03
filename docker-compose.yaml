@@ -159,6 +159,7 @@ services:
         required: true
     environment:
       CONNECTION_TIMEOUT: "10"
+      BATCH_SIZE: "100"
       GATEWAY_HOST: gateway
       GATEWAY_PORT: "5678"
       INPUT_PATH: /datasets/1.jsonl
@@ -190,6 +191,7 @@ services:
         required: true
     environment:
       CONNECTION_TIMEOUT: "10"
+      BATCH_SIZE: "100"
       GATEWAY_HOST: gateway
       GATEWAY_PORT: "5678"
       INPUT_PATH: /datasets/2.jsonl
@@ -221,6 +223,7 @@ services:
         required: true
     environment:
       CONNECTION_TIMEOUT: "10"
+      BATCH_SIZE: "100"
       GATEWAY_HOST: gateway
       GATEWAY_PORT: "5678"
       INPUT_PATH: /datasets/3.jsonl
@@ -760,11 +763,13 @@ services:
     environment:
       AGGREGATION_AMOUNT: "3"
       FILTER_LANGUAGE_AMOUNT: "3"
+      AVERAGE_AMOUNT: "3"
       FILTER_YEAR_AMOUNT: "3"
       ID: "0"
       INPUT_EXCHANGE: splitter
       OUTPUT_EXCHANGE: splitter_output
       STOPWORDS_PATH: /stopwords
+      WORD_BATCH_SIZE: "1000"
   splitter_1:
     container_name: splitter_1
     build:
@@ -778,11 +783,13 @@ services:
     environment:
       AGGREGATION_AMOUNT: "3"
       FILTER_LANGUAGE_AMOUNT: "3"
+      AVERAGE_AMOUNT: "3"
       FILTER_YEAR_AMOUNT: "3"
       ID: "1"
       INPUT_EXCHANGE: splitter
       OUTPUT_EXCHANGE: splitter_output
       STOPWORDS_PATH: /stopwords
+      WORD_BATCH_SIZE: "1000"
   splitter_2:
     container_name: splitter_2
     build:
@@ -796,11 +803,13 @@ services:
     environment:
       AGGREGATION_AMOUNT: "3"
       FILTER_LANGUAGE_AMOUNT: "3"
+      AVERAGE_AMOUNT: "3"
       FILTER_YEAR_AMOUNT: "3"
       ID: "2"
       INPUT_EXCHANGE: splitter
       OUTPUT_EXCHANGE: splitter_output
       STOPWORDS_PATH: /stopwords
+      WORD_BATCH_SIZE: "1000"
 volumes:
   gateway_storage: null
   join_storage: null

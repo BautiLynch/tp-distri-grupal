@@ -3,6 +3,7 @@ import os
 
 from common.message_protocol.internal import MsgType, serialize_msg
 from common.message_protocol.fields import encode_fields, decode_fields
+from common.message_protocol.batches import BATCH_SIZE, batches
 from common.storage.wal import WriteAheadLog, PROCESSED
 
 
@@ -18,7 +19,7 @@ class MessagePublisher:
         os.makedirs(directory, exist_ok=True)
         self.wals = {}
         self.sequence = 0
-        self.last = None    # (message_id, set(keys unicas publicadas de este mensaje) )
+        self.last = None # (message_id, set(keys unicas publicadas de este mensaje))
 
     def send(self, message_type, client_id, message_id, key="", *fields):
         if self.last is None or self.last[0] != message_id:
@@ -44,6 +45,10 @@ class MessagePublisher:
                 False if message_type == MsgType.PARTIAL_TOP else fields[-1], self.wals[client_id].path,
             )
         self.last[1].add(key)
+
+    def send_batches(self, message_type, client_id, message_id, key, rows, *fields, size=BATCH_SIZE):
+        for part, chunk in enumerate(batches(rows, size=size)):
+            self.send(message_type, client_id, message_id, f"{key}:{part}", *fields, chunk)
 
     def clear(self, client_id):
         wal = self.wals.pop(client_id, None)

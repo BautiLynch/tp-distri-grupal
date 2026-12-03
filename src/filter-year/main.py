@@ -3,7 +3,7 @@ import logging
 import sys
 
 from datetime import datetime
-from common import middleware, hashing
+from common import middleware
 from common.heartbeat import HeartbeatSender
 from common.shutdown import GracefulShutdown
 from common.storage.message_publisher import MessagePublisher
@@ -49,13 +49,13 @@ class FilterYear:
         )
         self.baselines = MessagePublisher(
             self.output_exchange_filter_average, f"{STORAGE_PATH}/filter_year_{ID}_baseline_publisher", f"filter_year_{ID}",
-            get_routing_key=lambda message_type, client_id, fields: None,
+            get_routing_key=lambda kind, client_id, fields: "baseline" if kind == MsgType.BASELINE_BATCH else None,
         )
         self.eofs = EofCounter(f"{STORAGE_PATH}/filter_year_{ID}_eofs", SPLITTER_AMOUNT)
 
     def _average_routing_key(self, message_type, client_id, fields):
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
-            return hashing.get_hash_key(f"{client_id}_{fields[0]}", AVERAGE_AMOUNT)
+        if message_type == MsgType.URL_AMOUNT_BATCH:
+            return fields[1]
         return None
 
     def process_message(self, message, ack, nack):
@@ -69,20 +69,25 @@ class FilterYear:
             ack()
             return
 
-        if message_type == MsgType.WORD_YEAR_AMOUNT and self.eofs.is_disconnected(client_id):
+        if message_type == MsgType.URL_AMOUNT_BATCH and self.eofs.is_disconnected(client_id):
             self.last_received[producer_id] = message_id
             ack()
             return
 
-        if message_type == MsgType.WORD_YEAR_AMOUNT:
-            url, date_modified, amount = fields
-
-            # Los articulos hasta YEAR alimentan el promedio en todos los filtros.
-            if datetime.fromisoformat(date_modified.replace("Z", "+00:00")).year <= YEAR:
-                self.baselines.send(message_type, client_id, message_id, "", *fields)
-            # Los posteriores se acumulan por URL en un unico Average.
-            else:
-                self.averages.send(message_type, client_id, message_id, "", *fields)
+        if message_type == MsgType.URL_AMOUNT_BATCH:
+            year_partition, average_partition, rows = fields
+            baseline = []
+            candidates = []
+            for url, date, amount in rows:
+                if datetime.fromisoformat(date.replace("Z", "+00:00")).year <= YEAR:
+                    baseline.append((url, amount))
+                else:
+                    candidates.append((url, date, amount))
+            if baseline:
+                self.baselines.send(MsgType.BASELINE_BATCH, client_id, message_id, "base", baseline)
+            if candidates:
+                self.averages.send(MsgType.URL_AMOUNT_BATCH, client_id, message_id, "candidates",
+                                   year_partition, average_partition, candidates)
 
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
