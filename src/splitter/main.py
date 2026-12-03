@@ -21,7 +21,6 @@ STOPWORDS_PATH = os.environ.get("STOPWORDS_PATH", "stopwords")
 AGGREGATION_AMOUNT = int(os.environ["AGGREGATION_AMOUNT"])
 FILTER_YEAR_AMOUNT = int(os.environ["FILTER_YEAR_AMOUNT"])
 FILTER_LANGUAGE_AMOUNT = int(os.environ["FILTER_LANGUAGE_AMOUNT"])
-AVERAGE_AMOUNT = int(os.environ["AVERAGE_AMOUNT"])
 WORD_BATCH_SIZE = int(os.environ.get("WORD_BATCH_SIZE", "1000"))
 if not (AGGREGATION_AMOUNT == FILTER_LANGUAGE_AMOUNT >= 1) or FILTER_YEAR_AMOUNT < 1:
     raise ValueError("aggregation y filter_language deben tener la misma cantidad de replicas; filter_year debe tener al menos una")
@@ -75,8 +74,7 @@ class Splitter:
             for word in words:
                 languages.setdefault(word, set()).add(language)
             url_key = f"{client_id}_{url}"
-            partition = (hashing.get_hash_key(url_key, FILTER_YEAR_AMOUNT),
-                         hashing.get_hash_key(url_key, AVERAGE_AMOUNT))
+            partition = hashing.get_hash_key(url_key, FILTER_YEAR_AMOUNT)
             amounts.setdefault(partition, []).append((url, date_modified, sum(words.values())))
 
         summaries = {}
@@ -86,9 +84,9 @@ class Splitter:
         for destination, rows in summaries.items():
             self.publisher.send_batches(MsgType.WORD_SUMMARY_BATCH, client_id, message_id,
                                         f"words:{destination}", rows, destination, size=WORD_BATCH_SIZE)
-        for (year, average), rows in amounts.items():
+        for filter_year_destination, rows in amounts.items():
             self.publisher.send_batches(MsgType.URL_AMOUNT_BATCH, client_id, message_id,
-                                        f"amount:{year}:{average}", rows, year, average)
+                                        f"amount:{filter_year_destination}", rows, filter_year_destination)
 
     def process_message(self, message, ack, nack):
         try:

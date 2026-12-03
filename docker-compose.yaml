@@ -763,7 +763,6 @@ services:
     environment:
       AGGREGATION_AMOUNT: "3"
       FILTER_LANGUAGE_AMOUNT: "3"
-      AVERAGE_AMOUNT: "3"
       FILTER_YEAR_AMOUNT: "3"
       ID: "0"
       INPUT_EXCHANGE: splitter
@@ -783,7 +782,6 @@ services:
     environment:
       AGGREGATION_AMOUNT: "3"
       FILTER_LANGUAGE_AMOUNT: "3"
-      AVERAGE_AMOUNT: "3"
       FILTER_YEAR_AMOUNT: "3"
       ID: "1"
       INPUT_EXCHANGE: splitter
@@ -803,7 +801,6 @@ services:
     environment:
       AGGREGATION_AMOUNT: "3"
       FILTER_LANGUAGE_AMOUNT: "3"
-      AVERAGE_AMOUNT: "3"
       FILTER_YEAR_AMOUNT: "3"
       ID: "2"
       INPUT_EXCHANGE: splitter

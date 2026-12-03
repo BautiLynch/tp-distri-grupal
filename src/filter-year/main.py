@@ -3,7 +3,7 @@ import logging
 import sys
 
 from datetime import datetime
-from common import middleware
+from common import middleware, hashing
 from common.heartbeat import HeartbeatSender
 from common.shutdown import GracefulShutdown
 from common.storage.message_publisher import MessagePublisher
@@ -55,7 +55,7 @@ class FilterYear:
 
     def _average_routing_key(self, message_type, client_id, fields):
         if message_type == MsgType.URL_AMOUNT_BATCH:
-            return fields[1]
+            return fields[0]
         return None
 
     def process_message(self, message, ack, nack):
@@ -75,19 +75,22 @@ class FilterYear:
             return
 
         if message_type == MsgType.URL_AMOUNT_BATCH:
-            year_partition, average_partition, rows = fields
+            rows = fields[-1]
             baseline = []
-            candidates = []
+            candidates = {}
             for url, date, amount in rows:
                 if datetime.fromisoformat(date.replace("Z", "+00:00")).year <= YEAR:
                     baseline.append((url, amount))
                 else:
-                    candidates.append((url, date, amount))
+                    destination = hashing.get_hash_key(f"{client_id}_{url}", AVERAGE_AMOUNT)
+                    candidates.setdefault(destination, []).append((url, date, amount))
             if baseline:
                 self.baselines.send(MsgType.BASELINE_BATCH, client_id, message_id, "base", baseline)
-            if candidates:
-                self.averages.send(MsgType.URL_AMOUNT_BATCH, client_id, message_id, "candidates",
-                                   year_partition, average_partition, candidates)
+            for destination, batch in candidates.items():
+                self.averages.send_batches(
+                    MsgType.URL_AMOUNT_BATCH, client_id, message_id,
+                    f"candidates:{destination}", batch, destination,
+                )
 
         elif message_type == MsgType.END_OF_RECORDS:
             logging.debug(
