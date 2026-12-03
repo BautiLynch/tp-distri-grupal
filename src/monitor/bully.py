@@ -25,12 +25,6 @@ class BullyElection:
 
         self._thread = threading.Thread(target=self._run, name="election")
 
-
-    @property
-    def leader_id(self):
-        with self._condition:
-            return self._leader
-
     def start(self):
         self._thread.start()
 
@@ -101,7 +95,8 @@ class BullyElection:
 
     def _publish(self):
         with self._notify_lock:
-            leader = self.leader_id
+            with self._condition:
+                leader = self._leader
             if leader != self._published:
                 self._published = leader
                 self.on_leader_change(leader)

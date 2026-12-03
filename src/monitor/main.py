@@ -122,7 +122,7 @@ class Monitor:
     def _restart_container(self, name):
         try:
             logging.info(f"Restarting {name}")
-            client.containers.get(name).restart()
+            client.containers.get(name).start()
         except NotFound:
             logging.warning(f"Container {name} does not exist")
             with self.condition:
